@@ -16,6 +16,21 @@ npm run dev:seed
 
 使用自己的本地 D1 时，执行 npx wrangler d1 migrations apply DB --local --config wrangler.example.jsonc，导入本地账号并设置 .dev.vars 后运行 npm run dev。AUTH_SECRET 必须与旧 MoeMail 的密码盐相同。SESSION_SECRET 使用至少 32 个字符的独立随机值。HTTP 开发 Cookie 仅用于 localhost 和 127.0.0.1。
 
+## GitHub OAuth 迁移
+
+Worker 使用旧 MoeMail 的 OAuth App 配置。
+
+| 环境变量 | 用途 |
+| --- | --- |
+| AUTH_GITHUB_ID | GitHub OAuth App 的 Client ID |
+| AUTH_GITHUB_SECRET | 同一 OAuth App 的 Client Secret，使用 Worker Secret 或本地 .dev.vars 设置 |
+| ALLOW_GITHUB_SIGNUP | 可选。仅字符串 true 允许陌生 GitHub 账号注册，默认关闭 |
+| SESSION_SECRET | 签署 OAuth state 和墨邮会话，使用至少 32 个字符的独立随机值 |
+
+OAuth App 的 Authorization callback URL 使用站点原本的 HTTPS 域名和 /api/auth/callback/github 路径。原域名不变时可沿用旧回调配置。更换域名或用独立的本地测试 App 时，按新站点的协议、主机、端口和同一路径设置回调。
+
+GitHub 登录先按旧 account 表的 provider 和 providerAccountId 查找原账号，直接继承 user.id、邮箱和角色，支持 password 与 username 均为空的用户。缺少关联时，Worker 使用经 GitHub 验证的邮箱匹配旧用户并补写关联。已绑定其他 GitHub ID 的用户保留现有关联。启用注册时，新账号、关联和默认角色在同一个 D1 事务中写入。此功能复用现有表结构。
+
 ## D1 迁移
 
 - 空库按顺序应用 `0000_base_moemail_schema.sql` 和 `0001_sumimail_compat.sql`。

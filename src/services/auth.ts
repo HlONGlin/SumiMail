@@ -19,7 +19,7 @@ function sessionCookie(c: Ctx) {
 export const ROLE_SQL = `(SELECT group_concat(r.name) FROM user_role ur JOIN role r ON r.id = ur.role_id
   WHERE ur.user_id = u.id)`;
 
-function rolesFromSql(value: string | null): Role[] {
+export function rolesFromSql(value: string | null): Role[] {
   const assigned = value?.split(',') ?? [];
   return knownRoles.filter(role => assigned.includes(role));
 }
@@ -27,6 +27,37 @@ function rolesFromSql(value: string | null): Role[] {
 export function sessionSecret(env: Env): string {
   if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 32) fail(503, 'Session signing is unavailable');
   return env.SESSION_SECRET;
+}
+
+export function githubEnabled(env: Env): boolean {
+  return Boolean(env.AUTH_GITHUB_ID && env.AUTH_GITHUB_SECRET);
+}
+
+function profile(row: { id: string; username: string | null; name: string | null; email?: string | null }, roles: Role[]) {
+  const username = row.username ?? row.name ?? row.email ?? 'user';
+  return { id: row.id, username, name: row.name ?? username, roles: roles.map(name => ({ name })) };
+}
+
+export async function issueSession(c: Ctx, userId: string, roles: Role[]) {
+  const expiresAt = Date.now() + SESSION_SECONDS * 1000;
+  const data = base64url(encodeBase64(JSON.stringify({ userId, roles, expiresAt })));
+  const { name, secure } = sessionCookie(c);
+  setCookie(c, name, data + '.' + await sign(sessionSecret(c.env), 'session:' + data), { ...cookieOptions, secure, maxAge: SESSION_SECONDS });
+  return expiresAt;
+}
+
+export function defaultRoleStatements(db: D1Database, userId: string, role: Role) {
+  return [
+    db.prepare(
+      'INSERT INTO role (id, name, created_at, updated_at) SELECT ?, ?, unixepoch(), unixepoch() ' +
+      'WHERE NOT EXISTS (SELECT 1 FROM role WHERE name = ?) AND EXISTS (SELECT 1 FROM user WHERE id = ?)',
+    ).bind(crypto.randomUUID(), role, role, userId),
+    db.prepare(
+      'INSERT INTO user_role (user_id, role_id, created_at) SELECT ?, id, unixepoch() FROM role ' +
+      'WHERE name = ? AND EXISTS (SELECT 1 FROM user WHERE id = ?)' +
+      ' AND NOT EXISTS (SELECT 1 FROM user_role WHERE user_id = ?) ORDER BY id LIMIT 1',
+    ).bind(userId, role, userId, userId),
+  ];
 }
 
 export const apiCacheKey = (digest: string) => 'api-key/' + digest;
@@ -77,17 +108,17 @@ async function readSession(c: Ctx): Promise<Principal | null> {
 export async function session(c: Ctx) {
   const [principal, config] = await Promise.all([readSession(c), publicConfig(c)]);
   if (principal) {
-    const user = await c.env.DB.prepare('SELECT id, username, name FROM user WHERE id = ?').bind(principal.userId)
-      .first<{ id: string; username: string; name: string | null }>();
+    const user = await c.env.DB.prepare('SELECT id, username, name, email FROM user WHERE id = ?').bind(principal.userId)
+      .first<{ id: string; username: string | null; name: string | null; email: string | null }>();
     if (user) return c.json({
       authenticated: true,
-      user: { ...user, name: user.name ?? user.username, roles: principal.roles.map(name => ({ name })) },
+      user: profile(user, principal.roles),
       realtimeMode: c.env.REALTIME_MODE === 'do' && c.env.INBOX_HUB ? 'do' : 'etag',
       emailDomains: config.emailDomains,
       maxEmails: config.maxEmails,
     });
   }
-  return c.json({ authenticated: false, turnstile: config.turnstile });
+  return c.json({ authenticated: false, turnstile: config.turnstile, oauth: { github: githubEnabled(c.env) } });
 }
 
 export async function authenticate(c: Ctx, next: () => Promise<void>) {
@@ -121,7 +152,7 @@ export async function login(c: Ctx) {
   const { username, password, turnstileToken } = await jsonObject(c.req.raw);
   if (typeof username !== 'string' || !/^[A-Za-z0-9_-]{1,20}$/.test(username) ||
       typeof password !== 'string' || password.length < 8 || password.length > 4096) fail(400, 'Invalid credentials format');
-  const secret = sessionSecret(c.env);
+  sessionSecret(c.env);
   if (c.env.AUTH_SECRET === undefined) fail(503, 'Legacy password verification is unavailable');
   await verifyTurnstile(c, turnstileToken);
   const row = await c.env.DB.prepare(`SELECT u.id, u.username, u.name, u.image, u.password, ${ROLE_SQL} AS roles
@@ -134,22 +165,13 @@ export async function login(c: Ctx) {
   if (!roles.length) {
     const { defaultRole } = await publicConfig(c);
     // Match MoeMail's default assignment on first sign-in, without replacing any existing role.
-    const roleId = crypto.randomUUID();
     const sql = c.env.DB;
-    await sql.batch([
-      sql.prepare('INSERT INTO role (id, name, created_at, updated_at) SELECT ?, ?, unixepoch(), unixepoch() WHERE NOT EXISTS (SELECT 1 FROM role WHERE name = ?)')
-        .bind(roleId, defaultRole, defaultRole),
-      sql.prepare('INSERT INTO user_role (user_id, role_id, created_at) SELECT ?, id, unixepoch() FROM role WHERE name = ? AND NOT EXISTS (SELECT 1 FROM user_role WHERE user_id = ?) ORDER BY id LIMIT 1')
-        .bind(row.id, defaultRole, row.id),
-    ]);
+    await sql.batch(defaultRoleStatements(sql, row.id, defaultRole));
     const assigned = await sql.prepare(`SELECT ${ROLE_SQL} AS roles FROM user u WHERE u.id = ?`).bind(row.id).first<string>('roles');
     roles = rolesFromSql(assigned);
   }
-  const expiresAt = Date.now() + SESSION_SECONDS * 1000;
-  const data = base64url(encodeBase64(JSON.stringify({ userId: row.id, roles, expiresAt })));
-  const { name, secure } = sessionCookie(c);
-  setCookie(c, name, data + '.' + await sign(secret, 'session:' + data), { ...cookieOptions, secure, maxAge: SESSION_SECONDS });
-  return c.json({ user: { id: row.id, username: row.username, name: row.name ?? row.username, image: row.image, roles: roles.map(name => ({ name })) }, expiresAt });
+  const expiresAt = await issueSession(c, row.id, roles);
+  return c.json({ user: { ...profile(row, roles), image: row.image }, expiresAt });
 }
 
 export function logout(c: Ctx) {

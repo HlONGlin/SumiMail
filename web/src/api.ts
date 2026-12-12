@@ -5,7 +5,7 @@ export interface Profile {
 export interface Account {
   authenticated: true; user: Profile; realtimeMode: 'do' | 'etag'; emailDomains: string; maxEmails: string;
 }
-export type Session = Account | { authenticated: false; turnstile: TurnstileConfig };
+export type Session = Account | { authenticated: false; turnstile: TurnstileConfig; oauth: { github: boolean } };
 export interface Mailbox {
   id: string; address: string; createdAt: number; expiresAt: number;
   isPermanent: boolean; unreadCount: number; latestOtp: string | null;

@@ -9,6 +9,7 @@ import { webhooks } from './routes/webhooks';
 import { clientIp, pathBlocked, rateLimit } from './security';
 import { authenticate, login, logout, requireAccess, session } from './services/auth';
 import { publicConfig, saveConfig } from './services/config';
+import { githubCallback, githubStart, GITHUB_CALLBACK } from './services/github';
 import { cleanup, receive } from './services/receive';
 import type { App, Env } from './types';
 
@@ -31,6 +32,8 @@ app.notFound(c => c.json({ error: 'Not found' }, 404));
 app.post('/api/auth/login', login);
 app.post('/api/auth/logout', logout);
 app.get('/api/auth/session', session);
+app.get('/api/auth/github', githubStart);
+app.get(GITHUB_CALLBACK, githubCallback);
 app.get('/api/config', authenticate, async c => c.json(await publicConfig(c)));
 app.post('/api/config', authenticate, c => { requireAccess(c, 'admin'); return saveConfig(c); });
 

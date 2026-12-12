@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index';
 import { legacyPasswordMatches } from '../src/crypto';
+import { GITHUB_CALLBACK } from '../src/services/github';
 import { PERMANENT } from '../src/services/mailboxes';
 import type { Env } from '../src/types';
 
@@ -76,7 +77,7 @@ beforeAll(async () => {
 describe('MoeMail compatibility on migrated D1', () => {
   it('bootstraps with public Turnstile fields and only recognizes signed session cookies', async () => {
     const path = '/api/auth/session';
-    const anonymous = { authenticated: false, turnstile: { enabled: false, siteKey: 'public-turnstile-fixture' } };
+    const anonymous = { authenticated: false, turnstile: { enabled: false, siteKey: 'public-turnstile-fixture' }, oauth: { github: false } };
     const response = await request(path);
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
@@ -120,7 +121,7 @@ describe('MoeMail compatibility on migrated D1', () => {
     try {
       const bootstrap = await request('/api/auth/session', {}, null, env, base);
       expect(await bootstrap.json()).toEqual({
-        authenticated: false, turnstile: { enabled: true, siteKey: 'public-turnstile-fixture' },
+        authenticated: false, turnstile: { enabled: true, siteKey: 'public-turnstile-fixture' }, oauth: { github: false },
       });
       expect((await request(loginPath, json('POST', credentials), null, env, base)).status).toBe(400);
       expect(upstream).not.toHaveBeenCalled();
@@ -304,6 +305,185 @@ describe('MoeMail compatibility on migrated D1', () => {
       expect(Number(response!.headers.get('Retry-After'))).toBeGreaterThan(0);
     } finally {
       now.mockRestore();
+    }
+  });
+});
+
+describe('GitHub OAuth on the MoeMail schema', () => {
+  const oauthStart = '/api/auth/github';
+  const clientId = 'github-client-fixture';
+  const clientSecret = 'github-secret-fixture';
+  const accessToken = 'github-token-fixture';
+  const bindings = { ...env, AUTH_GITHUB_ID: clientId, AUTH_GITHUB_SECRET: clientSecret };
+
+  async function start(base = origin, settings = bindings) {
+    const response = await request(oauthStart, {}, null, settings, base);
+    expect(response.status).toBe(302);
+    const location = new URL(response.headers.get('Location')!);
+    const state = location.searchParams.get('state')!;
+    const cookie = response.headers.get('Set-Cookie')!;
+    return { location, state, cookie };
+  }
+
+  type Started = Awaited<ReturnType<typeof start>>;
+  function callback(flow: Started, settings = bindings, base = origin) {
+    const query = new URLSearchParams({ code: 'fixture-code', state: flow.state });
+    return request(GITHUB_CALLBACK + '?' + query, { headers: { Cookie: flow.cookie.split(';', 1)[0] } }, null, settings, base);
+  }
+
+  function mockGitHub(user: { id: number; login: string; name?: string; email?: string }, emails?: object[]) {
+    return vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      switch (new URL(String(input)).pathname) {
+        case '/login/oauth/access_token': return Response.json({ access_token: accessToken });
+        case '/user': return Response.json(user);
+        case '/user/emails': {
+          if (emails) return Response.json(emails);
+          break;
+        }
+      }
+      throw new Error('Unexpected upstream request');
+    });
+  }
+
+  function signedCookie(response: Response) {
+    const cookies = response.headers.getSetCookie();
+    expect(cookies.some(cookie => cookie.includes('github-state=; Max-Age=0'))).toBe(true);
+    const session = cookies.find(cookie => cookie.startsWith('__Host-sumimail='));
+    expect(session).toMatch(/HttpOnly.*Secure.*SameSite=Lax/);
+    return session!.split(';', 1)[0];
+  }
+
+  it('publishes only OAuth availability and issues signed state with a legacy redirect URI and PKCE', async () => {
+    for (const [settings, enabled] of [[bindings, true], [{ ...bindings, AUTH_GITHUB_SECRET: '' }, false]] as const) {
+      const response = await request('/api/auth/session', {}, null, settings);
+      expect(await response.json()).toEqual({ authenticated: false, turnstile: { enabled: false, siteKey: 'public-turnstile-fixture' }, oauth: { github: enabled } });
+    }
+    expect((await request(oauthStart, {}, null, env)).status).toBe(404);
+    const { location, state, cookie } = await start();
+    expect(location.origin + location.pathname).toBe('https://github.com/login/oauth/authorize');
+    expect(location.searchParams.get('client_id')).toBe(clientId);
+    expect(location.searchParams.get('redirect_uri')).toBe(origin + GITHUB_CALLBACK);
+    expect(location.searchParams.get('scope')).toBe('read:user user:email');
+    expect(location.searchParams.get('code_challenge_method')).toBe('S256');
+    expect(location.searchParams.get('code_challenge')).toMatch(/^[\w-]{43}$/);
+    expect(cookie).toBe('__Secure-sumimail-github-state=' + state + '; Max-Age=600; Path=' + GITHUB_CALLBACK + '; HttpOnly; Secure; SameSite=Lax');
+    expect(Number(state.split('.')[1]) - Date.now()).toBeGreaterThan(590_000);
+    expect(location.href).not.toContain(clientSecret);
+    const local = await start('http://127.0.0.1:8787');
+    expect(local.cookie).toMatch(/^sumimail-github-state=/);
+    expect(local.cookie).not.toContain('; Secure');
+  });
+
+  it('clears and rejects missing, modified, expired or wrong-origin state before fetching GitHub', async () => {
+    const upstream = vi.spyOn(globalThis, 'fetch');
+    try {
+      const flow = await start();
+      const missing = await request(GITHUB_CALLBACK + '?code=fixture-code', {}, null, bindings);
+      const forged = flow.state.replace(/^./, flow.state.startsWith('a') ? 'b' : 'a');
+      const changedQuery = await callback({ ...flow, state: forged });
+      const changedBoth = await callback({ ...flow, state: forged, cookie: flow.cookie.replace(flow.state, forged) });
+      const wrongOrigin = await callback(flow, bindings, 'https://other.example.org');
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 600_001);
+      let expired: Response;
+      try { expired = await callback(flow); } finally { clock.mockRestore(); }
+      for (const response of [missing, changedQuery, changedBoth, wrongOrigin, expired]) {
+        expect(response.status).toBe(302);
+        expect(response.headers.get('Location')).toBe('/?auth_error=oauth_state');
+        expect(response.headers.getSetCookie()).toEqual([expect.stringContaining('github-state=; Max-Age=0')]);
+      }
+      const denied = await request(GITHUB_CALLBACK + '?error=access_denied&state=' + flow.state,
+        { headers: { Cookie: flow.cookie.split(';', 1)[0] } }, null, bindings);
+      expect(denied.headers.get('Location')).toBe('/?auth_error=oauth_failed');
+      expect(denied.headers.get('Set-Cookie')).toContain('Max-Age=0');
+      expect(upstream).not.toHaveBeenCalled();
+    } finally { upstream.mockRestore(); }
+  });
+
+  it('signs the old passwordless GitHub Emperor into the original inbox and never stores the token', async () => {
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO user (id, name, email) VALUES ('github-legacy', NULL, 'legacy-github@example.org')"),
+      env.DB.prepare("INSERT INTO user_role (user_id, role_id) VALUES ('github-legacy', 'r1')"),
+      env.DB.prepare("INSERT INTO account (userId, type, provider, providerAccountId) VALUES ('github-legacy', 'oauth', 'github', '801001')"),
+      env.DB.prepare("INSERT INTO email VALUES ('github-old-box', 'old-gh@example.org', 'github-legacy', ?, ?)").bind(Date.now(), PERMANENT),
+    ]);
+    const upstream = mockGitHub({ id: 801001, login: 'renamed-github', email: 'changed@example.org' });
+    try {
+      const flow = await start();
+      const response = await callback(flow);
+      expect(response.status).toBe(302);
+      expect(response.headers.get('Location')).toBe('/');
+      const Cookie = signedCookie(response);
+      const [tokenCall, userCall] = upstream.mock.calls;
+      expect(upstream).toHaveBeenCalledTimes(2);
+      expect(tokenCall[0]).toBe('https://github.com/login/oauth/access_token');
+      expect(tokenCall[1]).toMatchObject({ method: 'POST', headers: { Accept: 'application/json' }, signal: expect.any(AbortSignal), redirect: 'error' });
+      const tokenBody = tokenCall[1]!.body as URLSearchParams;
+      expect(tokenBody.get('redirect_uri')).toBe(origin + GITHUB_CALLBACK);
+      expect(tokenBody.get('client_secret')).toBe(clientSecret);
+      expect(createHash('sha256').update(tokenBody.get('code_verifier')!).digest('base64url')).toBe(flow.location.searchParams.get('code_challenge'));
+      expect(userCall[0]).toBe('https://api.github.com/user');
+      expect(userCall[1]).toMatchObject({ headers: { 'User-Agent': 'SumiMail', Authorization: 'Bearer ' + accessToken }, signal: expect.any(AbortSignal) });
+      expect(await (await request('/api/auth/session', { headers: { Cookie } }, null, bindings)).json()).toMatchObject({
+        authenticated: true, user: { id: 'github-legacy', username: 'legacy-github@example.org', name: 'legacy-github@example.org', roles: [{ name: 'emperor' }] },
+      });
+      expect(await (await request('/api/v2/mailboxes', { headers: { Cookie } }, null, bindings)).json()).toMatchObject({
+        mailboxes: [{ id: 'github-old-box', isPermanent: true }],
+      });
+      expect(await env.DB.prepare("SELECT username, password FROM user WHERE id = 'github-legacy'").first()).toEqual({ username: null, password: null });
+      expect(await env.DB.prepare("SELECT access_token FROM account WHERE providerAccountId = '801001'").first()).toEqual({ access_token: null });
+    } finally {
+      upstream.mockRestore();
+      await env.DB.prepare("DELETE FROM user WHERE id = 'github-legacy'").run();
+    }
+  });
+
+  it('links the verified primary email to the original user and denies unverified claims and replacement links', async () => {
+    const email = 'email-legacy@example.org';
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO user (id, email) VALUES ('email-legacy', ?)").bind(email),
+      env.DB.prepare("INSERT INTO user_role (user_id, role_id) VALUES ('email-legacy', 'r2')"),
+    ]);
+    try {
+      for (const [id, verified, expected] of [[801002, false, '/?auth_error=signup_disabled'], [801003, true, '/'], [801004, true, '/?auth_error=signup_disabled']] as const) {
+        const upstream = mockGitHub({ id, login: 'github-email', ...(verified ? {} : { email }) }, [{ email, primary: true, verified }]);
+        try {
+          const response = await callback(await start());
+          expect(response.headers.get('Location')).toBe(expected);
+          if (expected === '/') {
+            const Cookie = signedCookie(response);
+            expect(await (await request('/api/auth/session', { headers: { Cookie } }, null, bindings)).json()).toMatchObject({
+              user: { id: 'email-legacy', roles: [{ name: 'duke' }] },
+            });
+          }
+        } finally { upstream.mockRestore(); }
+      }
+      expect((await env.DB.prepare("SELECT providerAccountId FROM account WHERE userId = 'email-legacy'").all()).results).toEqual([{ providerAccountId: '801003' }]);
+    } finally { await env.DB.prepare("DELETE FROM user WHERE id = 'email-legacy'").run(); }
+  });
+
+  it('blocks signup by default and creates one account and default role across concurrent eligible callbacks', async () => {
+    const accountId = 801005;
+    const upstream = mockGitHub({ id: accountId, login: 'new-oauth-user', name: 'New GitHub User' }, []);
+    try {
+      const denied = await callback(await start());
+      expect(denied.headers.get('Location')).toBe('/?auth_error=signup_disabled');
+      expect(await env.DB.prepare('SELECT 1 FROM account WHERE providerAccountId = ?').bind(String(accountId)).first()).toBeNull();
+      const allow = { ...bindings, ALLOW_GITHUB_SIGNUP: 'true' };
+      const [first, second] = await Promise.all([start(origin, allow), start(origin, allow)]);
+      const responses = await Promise.all([callback(first, allow), callback(second, allow)]);
+      expect(responses.map(response => response.headers.get('Location'))).toEqual(['/', '/']);
+      const users = await env.DB.prepare("SELECT id, password FROM user WHERE name = 'New GitHub User'").all<{ id: string; password: string | null }>();
+      expect(users.results).toEqual([{ id: expect.any(String), password: null }]);
+      const [{ id }] = users.results;
+      for (const response of responses) {
+        const Cookie = signedCookie(response);
+        expect(await (await request('/api/auth/session', { headers: { Cookie } }, null, allow)).json()).toMatchObject({
+          user: { id, username: 'New GitHub User', roles: [{ name: 'civilian' }] },
+        });
+      }
+    } finally {
+      upstream.mockRestore();
+      await env.DB.prepare("DELETE FROM user WHERE name = 'New GitHub User'").run();
     }
   });
 });

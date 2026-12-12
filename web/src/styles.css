@@ -79,6 +79,10 @@ label { display: grid; gap: 5px; }
 }
 .login-card h1 { font: 600 24px/1.3 var(--serif); }
 .login-card input { min-height: 40px; }
+.login-form { display: grid; gap: 14px; }
+.github-login { justify-content: center; gap: 8px; min-height: 40px; color: var(--accent); border-color: var(--accent-line); background: var(--accent-soft); }
+.login-divider { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 11px; }
+.login-divider::before, .login-divider::after { content: ''; height: 1px; background: var(--line); flex: 1; }
 .turnstile { min-height: 65px; }
 
 .workspace { display: flex; flex-direction: column; height: 100dvh; min-height: 360px; }

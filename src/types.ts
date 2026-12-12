@@ -8,6 +8,9 @@ export interface Env {
   INBOX_HUB?: DurableObjectNamespace<InboxHub>;
   REALTIME_MODE?: 'do' | 'etag';
   AUTH_SECRET?: string;
+  AUTH_GITHUB_ID?: string;
+  AUTH_GITHUB_SECRET?: string;
+  ALLOW_GITHUB_SIGNUP?: string;
   SESSION_SECRET?: string;
 }
 
