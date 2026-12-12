@@ -1,1 +1,60 @@
-{"$schema":"./node_modules/wrangler/config-schema.json","assets":{"binding":"ASSETS","directory":"./public","html_handling":"none","run_worker_first":true},"compatibility_date":"2026-12-01","d1_databases":[{"binding":"DB","database_id":"2ebb7cc4-13e4-4307-980f-2e45ba7d2b40","database_name":"moemail","migrations_dir":"migrations","migrations_pattern":"migrations/0001_sumimail_compat.sql"}],"durable_objects":{"bindings":[{"class_name":"InboxHub","name":"INBOX_HUB"}]},"kv_namespaces":[{"binding":"SITE_CONFIG","id":"ac31bcb5532340c7b7e730c1b48882c9"}],"main":"src/index.ts","migrations":[{"new_sqlite_classes":["InboxHub"],"tag":"v1"}],"minify":true,"name":"sumimail","triggers":{"crons":["*/15 * * * *"]},"vars":{"REALTIME_MODE":"etag","AUTH_GITHUB_ID":"Ov23liqRhiFVUad4G7wk"}}
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "assets": {
+    "binding": "ASSETS",
+    "directory": "./public",
+    "html_handling": "none",
+    "run_worker_first": [
+      "/api",
+      "/api/*",
+      "/vod/*",
+      "/*.php",
+      "/wp-*"
+    ],
+    "not_found_handling": "none"
+  },
+  "compatibility_date": "2026-12-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_id": "2ebb7cc4-13e4-4307-980f-2e45ba7d2b40",
+      "database_name": "moemail",
+      "migrations_dir": "migrations",
+      "migrations_pattern": "migrations/000[1-9]_*.sql"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "class_name": "InboxHub",
+        "name": "INBOX_HUB"
+      }
+    ]
+  },
+  "kv_namespaces": [
+    {
+      "binding": "SITE_CONFIG",
+      "id": "ac31bcb5532340c7b7e730c1b48882c9"
+    }
+  ],
+  "main": "src/index.ts",
+  "migrations": [
+    {
+      "new_sqlite_classes": [
+        "InboxHub"
+      ],
+      "tag": "v1"
+    }
+  ],
+  "minify": true,
+  "name": "sumimail",
+  "triggers": {
+    "crons": [
+      "*/15 * * * *"
+    ]
+  },
+  "vars": {
+    "REALTIME_MODE": "etag",
+    "AUTH_GITHUB_ID": "Ov23liqRhiFVUad4G7wk"
+  }
+}

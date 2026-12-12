@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { notifyNewMail } from './desktop';
 import { api, ApiError, conditionalGet, errorText, type Feed, type Mailbox } from './api';
 
 const feedPath = '/v2/feed?limit=100';
 const boxesPath = '/v2/mailboxes';
 const pollEvery = 8_000;
 
-export function useInbox(mode: 'do' | 'etag', expired: () => void) {
+export function useInbox(mode: 'do' | 'etag', expired: () => void, enabled: boolean) {
   const [boxes, setBoxes] = useState<Mailbox[]>([]);
   const [feed, setFeed] = useState<Feed>();
+  const [cycle, setCycle] = useState(0);
+  const [forcedCycle, setForcedCycle] = useState(0);
+  const latest = useRef<{ at: number; ids: Set<string> } | undefined>(undefined);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('连接中');
   const [connected, setConnected] = useState(false);
@@ -18,7 +22,7 @@ export function useInbox(mode: 'do' | 'etag', expired: () => void) {
   const firstCursor = useRef<string | null>(null);
 
   const refresh = useCallback(async (force = false) => {
-    if (current.current && !force) return;
+    if (!enabled || (current.current && !force)) return;
     current.current?.abort();
     const request = new AbortController();
     current.current = request;
@@ -31,13 +35,21 @@ export function useInbox(mode: 'do' | 'etag', expired: () => void) {
       tags.current = { feed: mail.tag, boxes: index.tag };
       if (!index.unchanged) setBoxes(index.data.mailboxes);
       if (!mail.unchanged) {
-        const preserve = mail.data.nextCursor !== null && mail.data.nextCursor === firstCursor.current;
+        const previous = latest.current;
+        const at = Math.max(previous?.at ?? 0, mail.data.messages[0]?.receivedAt ?? 0);
+        const ids = previous?.at === at ? previous.ids : new Set<string>();
+        if (previous) notifyNewMail(mail.data.messages.filter(message => message.receivedAt >= previous.at && !previous.ids.has(message.id) && !message.isRead));
+        for (const message of mail.data.messages) { if (message.receivedAt === at) ids.add(message.id); }
+        latest.current = { at, ids };
+        const preserve = !force && mail.data.nextCursor !== null && mail.data.nextCursor === firstCursor.current;
         firstCursor.current = mail.data.nextCursor;
         if (!preserve) pageRequest.current?.abort();
         setFeed(previous => preserve && previous?.total === mail.data.total && previous.messages.length > mail.data.messages.length
           ? { ...mail.data, messages: [...mail.data.messages, ...previous.messages.slice(mail.data.messages.length)], nextCursor: previous.nextCursor }
           : mail.data);
       }
+      setCycle(value => value + 1);
+      if (force) setForcedCycle(value => value + 1);
       setError('');
       setStatus(mail.unchanged && index.unchanged ? 'ETag 304' : 'ETag 同步');
     } catch (failure) {
@@ -47,9 +59,10 @@ export function useInbox(mode: 'do' | 'etag', expired: () => void) {
     } finally {
       if (current.current === request) current.current = undefined;
     }
-  }, [expired]);
+  }, [expired, enabled]);
 
   useEffect(() => {
+    if (!enabled) return;
     let done = false;
     let socket: WebSocket | undefined;
     let poll: number | undefined;
@@ -110,7 +123,7 @@ export function useInbox(mode: 'do' | 'etag', expired: () => void) {
       pageRequest.current?.abort();
       document.removeEventListener('visibilitychange', visibility);
     };
-  }, [mode, refresh]);
+  }, [enabled, mode, refresh]);
 
   useEffect(() => {
     const now = Date.now();
@@ -151,5 +164,5 @@ export function useInbox(mode: 'do' | 'etag', expired: () => void) {
     setFeed(previous => previous && { ...previous, messages: previous.messages.map(message => message.id === id ? { ...message, isRead } : message) });
   }
 
-  return { boxes, feed, error, status: connected ? 'DO 休眠' : status, loadingMore, more, refresh, removeFromView, setRead };
+  return { boxes, feed, cycle, forcedCycle, error, status: connected ? 'DO 休眠' : status, loadingMore, more, refresh, removeFromView, setRead };
 }

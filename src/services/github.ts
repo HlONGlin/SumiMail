@@ -4,13 +4,13 @@ import { fail } from '../http';
 import { clientIp, rateLimit } from '../security';
 import type { Ctx } from '../types';
 import { defaultRoleStatements, githubEnabled, issueSession, rolesFromSql, ROLE_SQL, sessionSecret } from './auth';
-import { publicConfig } from './config';
+import { githubSignupAllowed, publicConfig } from './config';
 
 export const GITHUB_CALLBACK = '/api/auth/callback/github';
 const STATE_SECONDS = 600;
 const githubApi = 'https://api.github.com';
-const profileColumns = 'u.id, u.username, u.name, u.email, u.image';
-interface LinkedUser { id: string; roles: string | null }
+const profileColumns = 'u.id, u.username, u.name, u.email, u.image, u.auth_revision revision';
+interface LinkedUser { id: string; roles: string | null; revision: string | null }
 interface GitHubUser { id: number; login: string; name?: string | null; email?: string | null; avatar_url?: string | null }
 interface GitHubEmail { email: string; primary: boolean; verified: boolean }
 
@@ -122,13 +122,13 @@ export async function githubCallback(c: Ctx) {
     if (!account) {
       const email = await verifiedEmail(user, headers);
       if (email) account = await linkEmail(c.env.DB, accountId, email);
-      if (!account && c.env.ALLOW_GITHUB_SIGNUP !== 'true') return redirectError('signup_disabled');
+      if (!account && !await githubSignupAllowed(c.env)) return redirectError('signup_disabled');
       if (!account) account = await createUser(c, accountId, user, email);
       // A same-email signup may have committed while this callback was reading.
       if (!account && email) account = await linkEmail(c.env.DB, accountId, email);
     }
     if (!account) return redirectError('oauth_failed');
-    await issueSession(c, account.id, rolesFromSql(account.roles));
+    await issueSession(c, account.id, rolesFromSql(account.roles), account.revision);
     return c.redirect('/', 302);
   } catch {
     return redirectError('oauth_failed');

@@ -1,3 +1,5 @@
+import { hmacHex } from '../crypto';
+
 export interface WebhookMessage {
   emailId: string;
   messageId: string;
@@ -23,13 +25,15 @@ export function webhookUrl(input: unknown): URL | null {
   }
 }
 
-export async function deliverWebhook(input: string, message: WebhookMessage) {
+export async function deliverWebhook(input: string, message: WebhookMessage, secret?: string | null) {
   const url = webhookUrl(input);
   if (!url) return false;
+  const body = JSON.stringify(message);
+  const headers = new Headers({ 'Content-Type': 'application/json', 'X-Webhook-Event': 'new_message' });
+  if (secret) headers.set('X-SumiMail-Signature', 'sha256=' + await hmacHex(secret, body));
   const response = await fetch(url, {
     method: 'POST', redirect: 'error',
-    headers: { 'Content-Type': 'application/json', 'X-Webhook-Event': 'new_message' },
-    body: JSON.stringify(message), signal: AbortSignal.timeout(5000),
+    headers, body, signal: AbortSignal.timeout(5000),
   }).catch(() => null);
   await response?.body?.cancel().catch(() => {});
   return response?.ok ?? false;

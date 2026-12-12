@@ -32,11 +32,13 @@ webhooks.post('/', async c => {
 webhooks.post('/test', async c => {
   const { url } = await jsonObject(c.req.raw);
   if (typeof url !== 'string' || !webhookUrl(url)) fail(400, 'A public HTTPS URL is required');
+  const secret = await c.env.DB.prepare('SELECT webhook_secret FROM user_notification WHERE user_id = ?')
+    .bind(c.get('principal').userId).first<string>('webhook_secret');
   if (!await deliverWebhook(url, {
     emailId: '123456789', messageId: '987654321', fromAddress: 'sender@example.com', toAddress: 'recipient@example.com',
     subject: 'Test Email', content: 'This is a test email.', html: '<p>This is a <strong>test</strong> email.</p>',
     receivedAt: '2023-03-01T12:00:00Z',
-  })) fail(400, 'Failed to test webhook');
+  }, secret)) fail(400, 'Failed to test webhook');
   return c.json({ success: true });
 });
 

@@ -34,9 +34,13 @@ export async function sha256Hex(value: string): Promise<string> {
   return Array.from(await sha256(value), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
+export async function legacyPasswordHash(password: string, salt: string) {
+  return b64(await sha256(password + salt));
+}
+
 export async function legacyPasswordMatches(password: string, hash: string | null, salt: string) {
   if (hash === null) return false;
-  const expected = b64(await sha256(password + salt));
+  const expected = await legacyPasswordHash(password, salt);
   if (expected.length !== hash.length) return false;
   const subtle = crypto.subtle as SubtleCrypto & { timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean };
   return subtle.timingSafeEqual(encoder.encode(expected), encoder.encode(hash));
@@ -52,9 +56,16 @@ function signingKey(secret: string) {
   return key;
 }
 
+async function hmac(secret: string, data: string) {
+  return new Uint8Array(await crypto.subtle.sign('HMAC', await signingKey(secret), encoder.encode(data)));
+}
+
+export async function hmacHex(secret: string, data: string) {
+  return Array.from(await hmac(secret, data), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
 export async function sign(secret: string, data: string): Promise<string> {
-  const signature = await crypto.subtle.sign('HMAC', await signingKey(secret), encoder.encode(data));
-  return base64url(b64(new Uint8Array(signature)));
+  return base64url(b64(await hmac(secret, data)));
 }
 
 export async function verify(secret: string, data: string, signature: string): Promise<boolean> {

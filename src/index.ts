@@ -1,6 +1,9 @@
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
+import { admin } from './routes/admin';
+import { changePassword, register } from './routes/accounts';
 import { fail } from './http';
+import { notifications } from './routes/notifications';
 import { keys } from './routes/keys';
 import { privateShares, publicShares } from './routes/shares';
 import { mail } from './routes/v1-mail';
@@ -30,6 +33,7 @@ app.onError((error, c) => {
 app.notFound(c => c.json({ error: 'Not found' }, 404));
 
 app.post('/api/auth/login', login);
+app.post('/api/auth/register', register);
 app.post('/api/auth/logout', logout);
 app.get('/api/auth/session', session);
 app.get('/api/auth/github', githubStart);
@@ -42,6 +46,9 @@ app.use('/api/emails/*', authenticate);
 app.route('/api/emails', privateShares);
 app.route('/api/emails', mail);
 app.use('/api/v2/*', authenticate);
+app.post('/api/v2/account/password', changePassword);
+app.route('/api/v2/admin', admin);
+app.route('/api/v2/notifications', notifications);
 app.route('/api/v2', v2);
 app.use('/api/webhook/*', authenticate);
 app.route('/api/webhook', webhooks);
@@ -50,7 +57,7 @@ app.route('/api/api-keys', keys);
 app.get('/api/me', authenticate, () => fail(403, 'Permission denied'));
 
 function fetch(request: Request, env: Env, ctx: ExecutionContext) {
-  if (pathBlocked(request)) return new Response(null, { status: 404 });
+  if (pathBlocked(request, env, ctx)) return new Response(null, { status: 404 });
   const url = new URL(request.url);
   if (/^\/api(?:\/|$)/.test(url.pathname)) return app.fetch(request, env, ctx);
   if (env.ASSETS && (request.method === 'GET' || request.method === 'HEAD') &&
@@ -60,8 +67,8 @@ function fetch(request: Request, env: Env, ctx: ExecutionContext) {
   return env.ASSETS?.fetch(request) ?? new Response(null, { status: 404 });
 }
 
-function scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
-  return cleanup(env, ctx);
+async function scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+  await cleanup(env, ctx);
 }
 
 export default { fetch, email: receive, scheduled } satisfies ExportedHandler<Env>;

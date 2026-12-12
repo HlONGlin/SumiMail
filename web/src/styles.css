@@ -170,6 +170,10 @@ button.otp-chip:hover:not(:disabled) { background: var(--accent); color: var(--a
 .letter-body { padding: 16px; min-height: 110px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75; }
 .letter-body.json { font: 12px/1.65 var(--mono); }
 .mail-frame { height: clamp(260px, 48vh, 600px); }
+.frame-wrap { position: relative; }
+.frame-measure { position: absolute; inset: 0 1px auto; visibility: hidden; display: flow-root; padding: 20px; font: 15px/1.65 system-ui; overflow-wrap: anywhere; }
+.frame-measure td, .frame-measure th { padding: 4px 8px; }
+.frame-measure pre { white-space: pre-wrap; }
 .share-result { display: flex; align-items: center; gap: 7px; padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--line); }
 .share-result a { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; font: 11px var(--mono); }
 
@@ -198,8 +202,29 @@ tbody tr:hover { background: var(--hover); }
 .commands input { margin-bottom: 4px; }
 .commands button { display: flex; justify-content: space-between; align-items: center; gap: 10px; text-align: start; min-height: 37px; }
 .commands small { color: var(--muted); font-weight: normal; }
-.settings { display: grid; gap: 12px; padding: 16px; }
-.settings section { border-top: 1px solid var(--line); padding-top: 13px; display: grid; gap: 9px; }
+.management { display: grid; grid-template-columns: 138px minmax(0, 1fr); min-height: min(430px, 60dvh); }
+.management nav { display: flex; flex-direction: column; gap: 5px; padding: 12px 9px; border-inline-end: 1px solid var(--line); }
+.management nav button { text-align: start; border-color: transparent; }
+.management nav [aria-pressed="true"] { border-inline-start: 2px solid var(--accent); color: var(--accent); background: var(--accent-soft); }
+.settings { align-content: start; display: grid; gap: 16px; padding: 16px; }
+.settings section { display: grid; min-width: 0; gap: 10px; }
+.settings section + section { border-top: 1px solid var(--line); padding-top: 14px; }
+.settings h4 { margin-block: 0 4px; }
+.admin-form { padding-block: 10px; }
+.managed-user { display: grid; gap: 7px; border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; overflow-wrap: anywhere; }
+.role-badge, .domain-tag, .attachment-list li { border: 1px solid var(--line); border-radius: var(--radius); padding: 3px 7px; color: var(--accent); }
+.domain-tag { display: inline-flex; align-items: center; overflow-wrap: anywhere; min-width: 0; }
+.domain-tag button { border: 0; background: none; padding: 0 5px; min-height: 24px; }
+.site-notice, .box-scope-note { padding: 6px 13px; color: var(--accent); border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.box-link .box-note { display: block; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.scope-edit { padding: 10px 13px; }
+.attachment-list { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 5px; overflow-wrap: anywhere; }
+.created-list { padding-inline-start: 20px; max-height: 36vh; overflow: auto; overflow-wrap: anywhere; }
+@media (max-width: 610px) {
+  .management { grid-template-columns: minmax(0, 1fr); }
+  .management nav { flex-direction: row; flex-wrap: wrap; border-inline-end: 0; border-bottom: 1px solid var(--line); }
+}
+
 .settings h3 { font-size: 14px; }
 .key-row { display: flex; align-items: center; gap: 6px; padding: 7px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .key-row small { display: block; }

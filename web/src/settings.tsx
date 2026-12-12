@@ -1,24 +1,116 @@
 import { useEffect, useState } from 'preact/hooks';
-import { api, errorText, segment, type Account, type ApiKey, type SecurityStats, type SiteConfig, type Webhook } from './api';
+import { api, errorText, segment, type Account, type ApiKey, type Webhook } from './api';
+import { desktopEnabled, setDesktopEnabled } from './desktop';
+import { ConfigSettings, ShieldSettings, UserSettings } from './admin-settings';
 import { Copy, formatTime, fullDate, Modal } from './ui';
 
 export function Settings({ account, close, configChanged, signOut }: {
   account: Account; close: () => void; configChanged: () => Promise<void>; signOut: () => void;
 }) {
+  const [active, setActive] = useState('账户安全');
   const roles = account.user.roles.map(role => role.name);
   const admin = roles.includes('emperor');
   const canUseKeys = admin || roles.includes('duke');
   const canHook = canUseKeys || roles.includes('knight');
-  return <Modal title="设置与安全" size="wide" close={close}>
-    <div class="settings">
-      <div class="inline between"><div><strong>{account.user.name}</strong> <span class="muted">@{account.user.username}</span></div><button type="button" onClick={signOut}>退出登录</button></div>
-      {canUseKeys && <KeySettings/>}
-      {canHook && <WebhookSettings/>}
-      {admin && <><ConfigSettings changed={configChanged}/><ShieldSettings/></>}
+  const panels = [
+    { title: '账户安全', content: () => <AccountSettings account={account} changed={configChanged} signOut={signOut}/> },
+    ...(canUseKeys ? [{ title: 'API 密钥', content: () => <KeySettings/> }] : []),
+    { title: '通知推送', content: () => <><DesktopSettings/>{canHook && <><WebhookSettings/><PushSettings/></>}</> },
+    ...(admin ? [
+      { title: '用户管理', content: () => <UserSettings self={account.user.id}/> },
+      { title: '站点配置', content: () => <ConfigSettings changed={configChanged}/> },
+      { title: '安全盾', content: () => <ShieldSettings/> },
+    ] : []),
+  ];
+  const panel = panels.find(item => item.title === active) ?? panels[0];
+  return <Modal title="设置与管理中心" size="wide" close={close}>
+    <div class="management">
+      <nav aria-label="管理中心栏目">{panels.map(item => <button type="button" key={item.title} aria-pressed={panel === item} onClick={() => setActive(item.title)}>{item.title}</button>)}</nav>
+      <div class="settings" key={panel.title}>{panel.content()}</div>
     </div>
   </Modal>;
 }
 
+function AccountSettings({ account, changed, signOut }: { account: Account; changed: () => Promise<void>; signOut: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  return <section>
+    <div class="inline between"><div><h3>{account.user.name}</h3><p class="muted">@{account.user.username} · GitHub {account.githubLinked ? '已绑定' : '未绑定'}</p></div>
+      <button type="button" onClick={signOut}>退出登录</button></div>
+    <div class="inline">{account.user.roles.map(role => <span class="role-badge" key={role.name}>{role.name}</span>)}</div>
+    <form class="stack" onSubmit={async event => {
+      event.preventDefault(); const form = event.currentTarget; const fields = new FormData(form);
+      setBusy(true); setMessage(''); setError('');
+      try {
+        const { username } = await api<{ username: string }>('/v2/account/password', 'POST', {
+          oldPassword: fields.get('oldPassword'), password: fields.get('password'), username: fields.get('username') || undefined,
+        });
+        form.reset(); await changed(); setMessage('密码已保存。登录用户名为 ' + username + '。');
+      } catch (failure) { setError(errorText(failure)); } finally { setBusy(false); }
+    }}>
+      <h3>{account.hasPassword ? '修改本地密码' : '设置本地密码'}</h3>
+      {account.hasPassword && <label>当前密码<input name="oldPassword" type="password" autocomplete="current-password" required/></label>}
+      {!account.hasUsername && <label>本地用户名<input name="username" autocomplete="username" maxLength={20} pattern="[A-Za-z0-9_\-]+" placeholder="留空自动分配"/></label>}
+      <label>新密码<input name="password" type="password" autocomplete="new-password" minLength={8} maxLength={4096} required/></label>
+      <button type="submit" class="primary" disabled={busy}>保存密码</button>
+    </form>
+    {message && <p role="status">{message}</p>}{error && <p role="alert" class="error">{error}</p>}
+  </section>;
+}
+function DesktopSettings() {
+  const [enabled, setEnabled] = useState(desktopEnabled);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  return <section><h3>桌面通知</h3><label class="check"><input type="checkbox" checked={enabled} disabled={busy} onChange={async event => {
+    const input = event.currentTarget;
+    const value = input.checked; setError(''); setBusy(true);
+    try { await setDesktopEnabled(value); setEnabled(value); }
+    catch (failure) { input.checked = enabled; setError(errorText(failure)); }
+    finally { setBusy(false); }
+  }}/>桌面浏览器来信提醒</label>{error && <p role="alert" class="error">{error}</p>}</section>;
+}
+
+interface PushConfig { webhookSigned: boolean; telegramEnabled: boolean; telegramChatId: string; telegramTokenSet: boolean }
+function PushSettings() {
+  const [config, setConfig] = useState<PushConfig>();
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState('');
+  const [error, setError] = useState('');
+  const load = () => api<PushConfig>('/v2/notifications').then(setConfig);
+  useEffect(() => { void load().catch(failure => setError(errorText(failure))); }, []);
+  async function run(action: () => Promise<void>, message: string) {
+    setBusy(true); setStatus(''); setError('');
+    try { await action(); setStatus(message); }
+    catch (failure) { setError(errorText(failure)); } finally { setBusy(false); }
+  }
+  return <section><h3>推送签名与 Telegram</h3>
+    {config && <form class="stack" onSubmit={event => {
+      event.preventDefault(); const form = event.currentTarget; const fields = new FormData(form);
+      const secret = fields.get('webhookSecret'); const bot = fields.get('telegramBotToken');
+      void run(async () => {
+        await api('/v2/notifications', 'POST', {
+          telegramEnabled: fields.has('telegramEnabled'), telegramChatId: String(fields.get('telegramChatId')).trim(),
+          webhookSecret: fields.has('clearWebhook') ? null : secret || undefined,
+          telegramBotToken: fields.has('clearTelegram') ? null : bot || undefined,
+        });
+        form.reset(); await load();
+      }, '推送设置已保存。');
+    }}>
+      <label>Webhook 签名密钥<input name="webhookSecret" type="password" maxLength={512} autocomplete="new-password" placeholder={config.webhookSigned ? '已设置，留空保留' : '可选'}/></label>
+      {config.webhookSigned && <label class="check"><input type="checkbox" name="clearWebhook"/>清空 Webhook 签名密钥</label>}
+      <label class="check"><input name="telegramEnabled" type="checkbox" defaultChecked={config.telegramEnabled}/>启用 Telegram 验证码推送</label>
+      <label>Telegram Chat ID<input name="telegramChatId" defaultValue={config.telegramChatId} maxLength={21}/></label>
+      <label>Telegram Bot Token<input name="telegramBotToken" type="password" maxLength={121} autocomplete="new-password" placeholder={config.telegramTokenSet ? '已设置，留空保留' : 'Bot Token'}/></label>
+      {config.telegramTokenSet && <label class="check"><input type="checkbox" name="clearTelegram"/>清空 Bot Token</label>}
+      <div class="inline"><button type="submit" class="primary" disabled={busy}>保存推送设置</button>
+        <button type="button" disabled={busy || !config.telegramTokenSet || !config.telegramChatId} onClick={() => void run(async () => {
+          await api('/v2/notifications/telegram/test', 'POST');
+        }, 'Telegram 测试已送达。')}>发送 Telegram 测试</button></div>
+    </form>}
+    {status && <p role="status">{status}</p>}{error && <p role="alert" class="error">{error}</p>}
+  </section>;
+}
 function KeySettings() {
   const [keys, setKeys] = useState<ApiKey[]>();
   const [secret, setSecret] = useState('');
@@ -65,7 +157,6 @@ function KeySettings() {
     </div>)}
   </section>;
 }
-
 function WebhookSettings() {
   const [hook, setHook] = useState<Webhook>();
   const [message, setMessage] = useState('');
@@ -94,77 +185,5 @@ function WebhookSettings() {
       <div class="inline"><button type="submit" disabled={busy}>保存 Webhook</button><button type="button" disabled={busy || !hook.url} onClick={() => void save(true)}>发送测试</button></div>
     </form>}
     {message && <p role="status">{message}</p>}{problem && <p class="error" role="alert">{problem}</p>}
-  </section>;
-}
-
-function ConfigSettings({ changed }: { changed: () => Promise<void> }) {
-  const [config, setConfig] = useState<SiteConfig>();
-  const [message, setMessage] = useState('');
-  const [problem, setProblem] = useState('');
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    const request = new AbortController();
-    void api<SiteConfig>('/config', 'GET', undefined, request.signal).then(setConfig).catch(failure => {
-      if (!request.signal.aborted) setProblem(errorText(failure));
-    });
-    return () => request.abort();
-  }, []);
-  return <section><h3>管理员站点配置</h3>
-    {config && <form class="stack" onSubmit={async event => {
-      event.preventDefault();
-      const form = event.currentTarget;
-      const fields = new FormData(form);
-      const secret = String(fields.get('secretKey')).trim();
-      setBusy(true); setMessage(''); setProblem('');
-      try {
-        await api('/config', 'POST', {
-          emailDomains: fields.get('emailDomains'), maxEmails: fields.get('maxEmails'), defaultRole: fields.get('defaultRole'),
-          adminContact: fields.get('adminContact'), turnstile: {
-            enabled: fields.has('turnstile'), siteKey: fields.get('siteKey'), ...(secret ? { secretKey: secret } : {}),
-          },
-        });
-        (form.elements.namedItem('secretKey') as HTMLInputElement).value = '';
-        setMessage('站点配置已保存。');
-        await changed();
-      } catch (failure) { setProblem(errorText(failure)); }
-      finally { setBusy(false); }
-    }}>
-      <label>邮件域名（逗号分隔）<input name="emailDomains" defaultValue={config.emailDomains} required/></label>
-      <div class="form-columns">
-        <label>邮箱配额<input name="maxEmails" type="number" min={1} max={100000} defaultValue={config.maxEmails} required/></label>
-        <label>默认角色<select name="defaultRole" defaultValue={config.defaultRole}><option>civilian</option><option>knight</option><option>duke</option></select></label>
-      </div>
-      <label>管理员联络方式<input name="adminContact" defaultValue={config.adminContact} maxLength={1000}/></label>
-      <label class="check"><input name="turnstile" type="checkbox" defaultChecked={config.turnstile.enabled}/>启用 Turnstile</label>
-      <label>Turnstile Site Key<input name="siteKey" defaultValue={config.turnstile.siteKey} maxLength={512}/></label>
-      <label>新 Turnstile Secret Key<input name="secretKey" type="password" autocomplete="new-password" placeholder="留空保留当前密钥" maxLength={512}/></label>
-      <button type="submit" class="primary" disabled={busy}>保存站点配置</button>
-    </form>}
-    {message && <p role="status">{message}</p>}{problem && <p class="error" role="alert">{problem}</p>}
-  </section>;
-}
-
-function ShieldSettings() {
-  const [stats, setStats] = useState<SecurityStats>();
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  async function load(signal?: AbortSignal) {
-    setBusy(true); setError('');
-    try { setStats(await api<SecurityStats>('/v2/security/stats', 'GET', undefined, signal)); }
-    catch (failure) { if (!signal?.aborted) setError(errorText(failure)); }
-    finally { if (!signal?.aborted) setBusy(false); }
-  }
-  useEffect(() => {
-    const request = new AbortController();
-    void load(request.signal);
-    return () => request.abort();
-  }, []);
-  const paths: Record<string, string> = { vod: 'VOD', php: 'PHP', wordpress: 'WordPress', probes: '探测', malformed: '异常路径' };
-  const limits: Record<string, string> = { ip: 'IP 限流', key: 'Key 限流', login: '登录限流' };
-  return <section><div class="inline between"><h3>边缘安全盾</h3><button type="button" disabled={busy} onClick={() => void load()}>刷新统计</button></div>
-    {stats && <><p class="muted">当前 Worker 实例 · 已阻断 {stats.blocked} 次</p><dl class="shield">
-      {Object.entries(stats.paths).map(([name, count]) => <div key={name}><dt>{paths[name] ?? name}</dt><dd>{count}</dd></div>)}
-      {Object.entries(stats.rateLimited).map(([name, count]) => <div key={name}><dt>{limits[name] ?? name}</dt><dd>{count}</dd></div>)}
-    </dl></>}{error && <p class="error" role="alert">{error}</p>}
   </section>;
 }

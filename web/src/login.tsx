@@ -29,9 +29,10 @@ const oauthErrors = new Map([
   ['oauth_failed', 'GitHub 登录未完成，请重试。'],
 ]);
 
-export function Login({ config, github, theme, toggle, signedIn }: {
-  config: TurnstileConfig; github: boolean; theme: string; toggle: () => void; signedIn: () => Promise<void>;
+export function Login({ config, github, canRegister, siteNotice, adminContact, theme, toggle, signedIn }: {
+  config: TurnstileConfig; github: boolean; canRegister: boolean; siteNotice: string; adminContact: string; theme: string; toggle: () => void; signedIn: () => Promise<void>;
 }) {
+  const [registering, setRegistering] = useState(false);
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -73,7 +74,7 @@ export function Login({ config, github, theme, toggle, signedIn }: {
     setBusy(true);
     setError('');
     try {
-      await api('/auth/login', 'POST', { username: form.get('username'), password: form.get('password'), turnstileToken: token });
+      await api(registering ? '/auth/register' : '/auth/login', 'POST', { username: form.get('username'), password: form.get('password'), turnstileToken: token });
       await signedIn();
     } catch (failure) {
       setError(errorText(failure));
@@ -86,7 +87,8 @@ export function Login({ config, github, theme, toggle, signedIn }: {
     <main class="login-center">
       <section class="login-card" aria-labelledby="login-title">
         <Brand/>
-        <h1 id="login-title">登录墨邮</h1>
+        <h1 id="login-title">{registering ? '注册墨邮' : '登录墨邮'}</h1>
+        {siteNotice && <p class="muted">{siteNotice}</p>}
         {error && <p class="error" role="alert">{error}</p>}
         {github && <>
           <a class="button github-login" href="/api/auth/github">
@@ -99,11 +101,13 @@ export function Login({ config, github, theme, toggle, signedIn }: {
         </>}
         <form class="login-form" onSubmit={submit}>
           <label>用户名<input name="username" autocomplete="username" required maxLength={20} autoFocus={!github}/></label>
-          <label>密码<input name="password" type="password" autocomplete="current-password" required maxLength={4096}/></label>
+          <label>密码<input name="password" type="password" autocomplete={registering ? 'new-password' : 'current-password'} minLength={8} required maxLength={4096}/></label>
           {config.enabled && <div ref={challenge} class="turnstile"/>}
           {challengeError && <div class="inline"><p class="error" role="alert">{challengeError}</p><button type="button" onClick={() => setRequest(n => n + 1)}>重试</button></div>}
-          <button type="submit" class="primary" disabled={busy || (config.enabled && !token)}>{busy ? '登录中…' : '登录'}</button>
+          <button type="submit" class="primary" disabled={busy || (config.enabled && !token)}>{busy ? '提交中…' : registering ? '创建账号' : '登录'}</button>
         </form>
+        {canRegister && <button type="button" class="quiet" onClick={() => { setRegistering(!registering); setError(''); }}>{registering ? '返回登录' : '注册新账号'}</button>}
+        {adminContact && <p class="muted">联系管理员 · {adminContact}</p>}
       </section>
     </main>
   </div>;

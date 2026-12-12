@@ -3,7 +3,9 @@ import { base64url, decodeBase64, encodeBase64, fromBase64url, legacyPasswordMat
 import { fail, jsonObject, sameOrigin } from '../http';
 import { clientIp, rateLimit } from '../security';
 import type { Ctx, Env, Principal, Role } from '../types';
+import { inboxHub } from './inbox-hub';
 import { cacheGet, cachePut, CACHE_SECONDS } from './cache';
+import { boxVersion, conditional, userVersion } from './versions';
 import { publicConfig, verifyTurnstile } from './config';
 
 const SESSION_SECONDS = 8 * 60 * 60;
@@ -38,25 +40,27 @@ function profile(row: { id: string; username: string | null; name: string | null
   return { id: row.id, username, name: row.name ?? username, roles: roles.map(name => ({ name })) };
 }
 
-export async function issueSession(c: Ctx, userId: string, roles: Role[]) {
+export async function issueSession(c: Ctx, userId: string, roles: Role[], revision: string | null) {
   const expiresAt = Date.now() + SESSION_SECONDS * 1000;
-  const data = base64url(encodeBase64(JSON.stringify({ userId, roles, expiresAt })));
+  const data = base64url(encodeBase64(JSON.stringify({ userId, roles, expiresAt, revision })));
   const { name, secure } = sessionCookie(c);
   setCookie(c, name, data + '.' + await sign(sessionSecret(c.env), 'session:' + data), { ...cookieOptions, secure, maxAge: SESSION_SECONDS });
   return expiresAt;
 }
 
-export function defaultRoleStatements(db: D1Database, userId: string, role: Role) {
+export function defaultRoleStatements(db: D1Database, userId: string, role: Role, revision?: string) {
+  const current = revision ? ' AND auth_revision = ?' : '';
+  const revisionArgs = revision ? [revision] : [];
   return [
     db.prepare(
       'INSERT INTO role (id, name, created_at, updated_at) SELECT ?, ?, unixepoch(), unixepoch() ' +
-      'WHERE NOT EXISTS (SELECT 1 FROM role WHERE name = ?) AND EXISTS (SELECT 1 FROM user WHERE id = ?)',
-    ).bind(crypto.randomUUID(), role, role, userId),
+      'WHERE NOT EXISTS (SELECT 1 FROM role WHERE name = ?) AND EXISTS (SELECT 1 FROM user WHERE id = ?' + current + ')',
+    ).bind(crypto.randomUUID(), role, role, userId, ...revisionArgs),
     db.prepare(
       'INSERT INTO user_role (user_id, role_id, created_at) SELECT ?, id, unixepoch() FROM role ' +
-      'WHERE name = ? AND EXISTS (SELECT 1 FROM user WHERE id = ?)' +
+      'WHERE name = ? AND EXISTS (SELECT 1 FROM user WHERE id = ?' + current + ')' +
       ' AND NOT EXISTS (SELECT 1 FROM user_role WHERE user_id = ?) ORDER BY id LIMIT 1',
-    ).bind(userId, role, userId, userId),
+    ).bind(userId, role, userId, ...revisionArgs, userId),
   ];
 }
 
@@ -66,7 +70,12 @@ async function apiPrincipal(c: Ctx, value: string, digest: string): Promise<Prin
   const key = apiCacheKey(digest);
   const origin = new URL(c.req.url).origin;
   const cached = await cacheGet<Principal>(origin, key);
-  if (cached && await c.env.SITE_CONFIG.get('revoked:key:' + digest) === null) return cached;
+  if (cached) {
+    const [revoked, deleted] = await Promise.all([
+      c.env.SITE_CONFIG.get('revoked:key:' + digest), c.env.SITE_CONFIG.get('deleted:user:' + cached.userId),
+    ]);
+    if (revoked === null && deleted === null) return cached;
+  }
 
   const now = Date.now();
   const row = await c.env.DB.prepare(`SELECT u.id, k.expires_at, ${ROLE_SQL} AS roles
@@ -84,20 +93,44 @@ async function apiPrincipal(c: Ctx, value: string, digest: string): Promise<Prin
 }
 
 async function sessionPrincipal(c: Ctx): Promise<Principal> {
-  const principal = await readSession(c);
+  const path = c.req.path;
+  const box = /^\/api\/emails\/([A-Za-z0-9_-]+)(?:\/meta)?\/?$/.exec(path);
+  const version = c.req.method !== 'GET' || !c.req.header('If-None-Match') || c.req.query('type') === 'sent' ? undefined
+    : /^\/api\/v2\/(?:feed|mailboxes)\/?$/.test(path) ? userVersion
+    : box && c.req.query('view') === 'feed' && !path.replace(/\/$/, '').endsWith('/meta') ? userVersion
+    : box ? () => boxVersion(box[1]) : undefined;
+  const principal = await readSession(c, version);
   if (!principal) fail(401, 'Authentication required');
   return principal;
 }
 
-async function readSession(c: Ctx): Promise<Principal | null> {
+const revisionKey = (id: string) => 'auth:user:' + id;
+
+export async function invalidateSessions(c: Ctx, id: string, revision: string, deleted = false) {
+  await c.env.SITE_CONFIG.put(revisionKey(id), revision, deleted ? { expirationTtl: SESSION_SECONDS + 120 } : undefined);
+  await inboxHub(c.env, id)?.closeCredentials(deleted).catch(() => console.error('Session WebSocket eviction failed'));
+}
+
+async function readSession(c: Ctx, version?: (userId: string) => string): Promise<Principal | null> {
   const cookie = getCookie(c, sessionCookie(c).name);
   if (!cookie || cookie.length > 2048) return null;
   const pieces = cookie.split('.');
   if (pieces.length !== 2 || !await verify(sessionSecret(c.env), 'session:' + pieces[0], pieces[1])) return null;
   try {
-    const { userId, roles, expiresAt } = JSON.parse(decodeBase64(fromBase64url(pieces[0]))) as Omit<Principal, 'kind'>;
+    const { userId, roles, expiresAt, revision = null } = JSON.parse(decodeBase64(fromBase64url(pieces[0])));
     if (typeof userId === 'string' && Array.isArray(roles) && Number.isSafeInteger(expiresAt) && expiresAt > Date.now()) {
-      return { kind: 'session', userId, roles, expiresAt };
+      const principal: Principal = { kind: 'session', userId, roles, expiresAt };
+      if (version && roles.some(role => role === 'emperor' || role === 'duke' || role === 'knight') &&
+          await c.env.SITE_CONFIG.get(revisionKey(userId)) === revision) {
+        c.set('principal', principal);
+        if (!await conditional(c, version(userId))) {
+          c.set('validatedMailTag', true);
+          return principal;
+        }
+      }
+      const current = await c.env.DB.prepare(`SELECT auth_revision revision, ${ROLE_SQL} roles FROM user u WHERE u.id = ?`)
+        .bind(userId).first<{ revision: string | null; roles: string | null }>();
+      if (current && current.revision === revision) return { kind: 'session', userId, roles: rolesFromSql(current.roles), expiresAt };
     }
   } catch {
     // An invalid payload is handled as an invalid session.
@@ -105,20 +138,30 @@ async function readSession(c: Ctx): Promise<Principal | null> {
   return null;
 }
 
+export async function sessionStillValid(c: Ctx) {
+  const current = await readSession(c);
+  return current?.roles.some(role => role === 'emperor' || role === 'duke' || role === 'knight') ?? false;
+}
+
 export async function session(c: Ctx) {
   const [principal, config] = await Promise.all([readSession(c), publicConfig(c)]);
   if (principal) {
-    const user = await c.env.DB.prepare('SELECT id, username, name, email FROM user WHERE id = ?').bind(principal.userId)
-      .first<{ id: string; username: string | null; name: string | null; email: string | null }>();
+    const user = await c.env.DB.prepare(`SELECT id, username, name, email, password IS NOT NULL hasPassword, username IS NOT NULL hasUsername,
+      EXISTS (SELECT 1 FROM account a WHERE a.userId = user.id AND a.provider = 'github') githubLinked FROM user WHERE id = ?`).bind(principal.userId)
+      .first<{ id: string; username: string | null; name: string | null; email: string | null; hasPassword: number; hasUsername: number; githubLinked: number }>();
     if (user) return c.json({
       authenticated: true,
       user: profile(user, principal.roles),
+      githubLinked: !!user.githubLinked, hasPassword: !!user.hasPassword, hasUsername: !!user.hasUsername,
       realtimeMode: c.env.REALTIME_MODE === 'do' && c.env.INBOX_HUB ? 'do' : 'etag',
       emailDomains: config.emailDomains,
-      maxEmails: config.maxEmails,
+      maxEmails: config.maxEmails, defaultExpiry: config.defaultExpiry, siteNotice: config.siteNotice,
+      adminContact: config.adminContact, allowPasswordSignup: config.allowPasswordSignup,
+      allowGithubSignup: config.allowGithubSignup,
     });
   }
-  return c.json({ authenticated: false, turnstile: config.turnstile, oauth: { github: githubEnabled(c.env) } });
+  return c.json({ authenticated: false, turnstile: config.turnstile, oauth: { github: githubEnabled(c.env) }, allowPasswordSignup: config.allowPasswordSignup,
+    siteNotice: config.siteNotice, adminContact: config.adminContact });
 }
 
 export async function authenticate(c: Ctx, next: () => Promise<void>) {
@@ -131,6 +174,7 @@ export async function authenticate(c: Ctx, next: () => Promise<void>) {
   } else {
     if (!['GET', 'HEAD'].includes(c.req.method) || c.req.header('Upgrade')) sameOrigin(c);
     c.set('principal', await sessionPrincipal(c));
+    if (c.get('validatedMailTag')) return c.body(null, 304);
   }
   await next();
 }
@@ -155,9 +199,9 @@ export async function login(c: Ctx) {
   sessionSecret(c.env);
   if (c.env.AUTH_SECRET === undefined) fail(503, 'Legacy password verification is unavailable');
   await verifyTurnstile(c, turnstileToken);
-  const row = await c.env.DB.prepare(`SELECT u.id, u.username, u.name, u.image, u.password, ${ROLE_SQL} AS roles
+  const row = await c.env.DB.prepare(`SELECT u.id, u.username, u.name, u.image, u.password, u.auth_revision revision, ${ROLE_SQL} AS roles
     FROM user u WHERE u.username = ?`).bind(username).first<{
-      id: string; username: string; name: string | null; image: string | null; password: string | null; roles: string | null;
+      id: string; username: string; name: string | null; image: string | null; password: string | null; roles: string | null; revision: string | null;
     }>();
   const matches = await legacyPasswordMatches(password, row?.password ?? 'A'.repeat(44), c.env.AUTH_SECRET);
   if (!row?.password || !matches) fail(401, 'Invalid username or password');
@@ -170,7 +214,7 @@ export async function login(c: Ctx) {
     const assigned = await sql.prepare(`SELECT ${ROLE_SQL} AS roles FROM user u WHERE u.id = ?`).bind(row.id).first<string>('roles');
     roles = rolesFromSql(assigned);
   }
-  const expiresAt = await issueSession(c, row.id, roles);
+  const expiresAt = await issueSession(c, row.id, roles, row.revision);
   return c.json({ user: { ...profile(row, roles), image: row.image }, expiresAt });
 }
 

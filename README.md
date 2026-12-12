@@ -24,7 +24,7 @@ Worker 使用旧 MoeMail 的 OAuth App 配置。
 | --- | --- |
 | AUTH_GITHUB_ID | GitHub OAuth App 的 Client ID |
 | AUTH_GITHUB_SECRET | 同一 OAuth App 的 Client Secret，使用 Worker Secret 或本地 .dev.vars 设置 |
-| ALLOW_GITHUB_SIGNUP | 可选。仅字符串 true 允许陌生 GitHub 账号注册，默认关闭 |
+| ALLOW_GITHUB_SIGNUP | 可选。仅字符串 true 允许陌生 GitHub 账号注册，默认关闭。管理中心保存的 KV 设置优先 |
 | SESSION_SECRET | 签署 OAuth state 和墨邮会话，使用至少 32 个字符的独立随机值 |
 
 OAuth App 的 Authorization callback URL 使用站点原本的 HTTPS 域名和 /api/auth/callback/github 路径。原域名不变时可沿用旧回调配置。更换域名或用独立的本地测试 App 时，按新站点的协议、主机、端口和同一路径设置回调。
@@ -33,8 +33,8 @@ GitHub 登录先按旧 account 表的 provider 和 providerAccountId 查找原�
 
 ## D1 迁移
 
-- 空库按顺序应用 `0000_base_moemail_schema.sql` 和 `0001_sumimail_compat.sql`。
-- 已有 MoeMail 库使用迁移 `0001_sumimail_compat.sql`。切换前在数据库副本上核对旧迁移已到 Drizzle 0018，然后在生产 D1 绑定上设置 `migrations_pattern: "migrations/0001_sumimail_compat.sql"`，由 Wrangler 发现并记录增量迁移。SQLite 的 ADD COLUMN 需要由迁移记录保证只执行一次。
+- 空库按顺序应用 `0000_base_moemail_schema.sql`、`0001_sumimail_compat.sql` 和 `0002_sumimail_v2_features.sql`。
+- 已有 MoeMail 库应用 `0001` 和 `0002` 增量迁移。切换前在数据库副本上核对旧库已到 Drizzle 0018。生产配置使用 `migrations/000[1-9]_*.sql`，排除空库基线 `0000`，由 Wrangler 记录已执行迁移。若曾手工应用 `0001`，先核对生产迁移记录与实际表结构，再启用自动迁移。
 - 墨邮继续读取原 D1 表和 KV 配置。API Key 的 expiry 使用旧库 Unix 秒，邮箱、邮件和分享使用旧库毫秒。新 Key 延续 mk_ 前缀，数据库仅保存带 sha256: 标记的摘要。
 
 ## HTTP API
@@ -54,8 +54,17 @@ GitHub 登录先按旧 account 表的 provider 和 providerAccountId 查找原�
 | 批量删除 | POST /api/v2/emails/batch-delete，提交 {ids, forcePermanent?} | {deletedIds, protectedIds}。设为 forcePermanent: true 才能通过批量接口删除永久箱 |
 | 实时通知 | GET /api/v2/ws，发起 WebSocket 升级 | 事件含 emailId、messageId、receivedAt、hasOtp。客户端以取码接口读取正文数据 |
 | 安全统计 | GET /api/v2/security/stats | 皇帝会话查看当前 Worker isolate 的扫描与限流计数 |
+| 历史搜索与单箱列表 | GET /api/v2/search?q=…、GET /api/emails/:id?view=feed | 收件摘要与分页游标。单箱列表支持 ETag |
+| 批量已读与邮箱属性 | POST /api/v2/feed/mark-all-read、PATCH /api/v2/emails/:id | 标记名下活跃箱的收信、更新备注和延期或转永久 |
+| 账号与管理 | POST /api/v2/account/password、/api/v2/admin/users、/api/v2/admin/overview、/api/v2/admin/cleanup | 自助设密使用登录会话，站点管理要求 emperor |
 
-Webhook 沿用 /api/webhook 和 /api/webhook/test 的请求结构及 new_message 通知格式。回调限用公共 HTTPS 域名，禁止重定向。
+Webhook 沿用 /api/webhook 和 /api/webhook/test 的请求结构及 new_message 通知格式。回调限用公共 HTTPS 域名，禁止重定向。设置签名后，接收方用原始 JSON 请求体和共享密钥计算 HMAC-SHA256，将小写十六进制结果与 `X-SumiMail-Signature` 中 `sha256=` 后的值作恒时比较。Telegram 只向配置的 Chat ID 推送新收到的验证码。签名密钥和 Bot Token 只在保存请求中提交。
+
+管理中心可设置注册开关、默认有效期和公告。账号密码公开注册默认关闭，启用 Turnstile 时注册和登录都校验挑战。管理中心修改密码或角色后，原会话需要重新登录，自助改密会为当前浏览器换发会话。
+
+如需跨实例分析，可在 Wrangler 中绑定 `analytics_engine_datasets: [{"binding":"SECURITY_LOG","dataset":"sumimail_security"}]`，记录扫描类别、状态码和哈希化 IP 网段。
+
+`.github/workflows/deploy.yml` 对 `v*` 标签和手动触发执行检查、测试和资源构建。配置 `CLOUDFLARE_API_TOKEN` 与 `CLOUDFLARE_ACCOUNT_ID` 两个 Actions Secrets 后，工作流使用生产配置应用增量迁移并发布。
 
 ## 运行边界
 

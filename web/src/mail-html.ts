@@ -20,9 +20,9 @@ export function safeMailHtml(html: string) {
   return output;
 }
 
-export function mailFrame(html: string) {
+export function mailFrame(sanitized: string, paper = false) {
   const csp = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
   return '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' + csp + '">' +
-    '<style>:root{color-scheme:light dark}body{font:15px/1.65 system-ui;overflow-wrap:anywhere;margin:20px}td,th{padding:4px 8px}pre{white-space:pre-wrap}</style></head><body>' +
-    safeMailHtml(html).innerHTML + '</body></html>';
+    '<style>:root{color-scheme:' + (paper ? 'light;background:#FAF8F4;color:#25211D' : 'light dark') + '}body{font:15px/1.65 system-ui;overflow-wrap:anywhere;margin:20px}td,th{padding:4px 8px}pre{white-space:pre-wrap}</style></head><body>' +
+    sanitized + '</body></html>';
 }

@@ -5,6 +5,7 @@ export interface Env {
   DB: D1Database;
   SITE_CONFIG: KVNamespace;
   ASSETS?: Fetcher;
+  SECURITY_LOG?: AnalyticsEngineDataset;
   INBOX_HUB?: DurableObjectNamespace<InboxHub>;
   REALTIME_MODE?: 'do' | 'etag';
   AUTH_SECRET?: string;
@@ -20,7 +21,7 @@ export type Principal = {
   roles: Role[];
   expiresAt: number;
 } & ({ kind: 'session' } | { kind: 'key'; digest: string });
-export type App = { Bindings: Env; Variables: { principal: Principal } };
+export type App = { Bindings: Env; Variables: { principal: Principal; validatedMailTag?: true } };
 export type Ctx = Context<App>;
 export type SqlValue = string | number | null;
 

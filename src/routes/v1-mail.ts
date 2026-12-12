@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { boundedInteger, fail, jsonObject } from '../http';
 import { requireAccess } from '../services/auth';
 import { boxVersion, conditional, publishVersion, userVersion } from '../services/versions';
-import { createMailboxes, deleteMailboxes, EMAIL_COLUMNS, MESSAGE_BODY, ownedBox, page, pageFilter, RECEIVED, serializeEmail } from '../services/mailboxes';
+import { createMailboxes, deleteMailboxes, EMAIL_COLUMNS, FEED_COLUMNS, MESSAGE_BODY, ownedBox, page, pageFilter, RECEIVED, serializeEmail } from '../services/mailboxes';
 import type { App, Ctx, EmailRow, Env } from '../types';
 
 export interface MessageRow {
@@ -91,13 +91,27 @@ mail.get('/:id/meta', async c => {
 mail.get('/:id', async c => {
   const id = c.req.param('id');
   const sent = await checkSentHistory(c);
-  const validator = await conditional(c, boxVersion(id));
+  const summary = !sent && c.req.query('view') === 'feed';
+  const owner = c.get('principal').userId;
+  const validator = await conditional(c, summary ? userVersion(owner) : boxVersion(id));
   if (!validator) return c.body(null, 304);
   const box = await ownedBox(c.env, c.get('principal').userId, id);
-  const result = await messagePage(c.env, id, c.req.query('cursor'), sent);
+  const result = summary ? await mailboxFeed(c, id) : await messagePage(c.env, id, c.req.query('cursor'), sent);
   await validator(box.expires_at);
   return c.json(result);
 });
+
+async function mailboxFeed(c: Ctx, id: string) {
+  const filter = pageFilter(c.req.query('cursor'), 'm.received_at', 'm.id');
+  const from = ' FROM message m JOIN email e ON e.id = m.emailId WHERE e.id = ? AND ' + RECEIVED;
+  const db = c.env.DB;
+  const [count, list] = await db.batch([
+    db.prepare('SELECT count(*) total' + from).bind(id),
+    db.prepare('SELECT ' + FEED_COLUMNS + from + filter.sql + ' ORDER BY m.received_at DESC, m.id DESC LIMIT 51').bind(id, ...filter.values),
+  ]);
+  const { items, nextCursor } = page(list.results as { id: string; receivedAt: number; isRead: number }[], 50, row => row.receivedAt);
+  return { messages: items.map(row => ({ ...row, isRead: !!row.isRead })), nextCursor, total: (count.results[0] as { total: number }).total };
+}
 
 mail.delete('/:id', async c => {
   const { deletedIds } = await deleteMailboxes(c, [c.req.param('id')], true);
@@ -108,9 +122,14 @@ mail.delete('/:id', async c => {
 mail.get('/:id/:messageId', async c => {
   const { id, messageId } = c.req.param();
   await ownedBox(c.env, c.get('principal').userId, id);
-  const message = await c.env.DB.prepare('SELECT ' + MESSAGE_BODY + ', type FROM message WHERE emailId = ? AND id = ?')
-    .bind(id, messageId).first<MessageRow>();
+  const details = c.req.query('view') === 'reader';
+  const message = await c.env.DB.prepare('SELECT ' + MESSAGE_BODY + ', type' + (details ? ', attachments_json' : '') + ' FROM message WHERE emailId = ? AND id = ?')
+    .bind(id, messageId).first<MessageRow & { attachments_json?: string | null }>();
   if (!message) fail(404, 'Message not found');
+  if (details) {
+    const { attachments_json, ...body } = message;
+    return c.json({ message: { ...body, attachments: attachments_json ? JSON.parse(attachments_json) : [] } });
+  }
   return c.json({ message: { ...message, sent_at: message.received_at } });
 });
 

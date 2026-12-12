@@ -27,7 +27,7 @@ function App() {
   }
   if (share) return <Shared token={share[2]} messageLink={!!share[1]} theme={theme} toggleTheme={toggleTheme}/>;
   if (session?.authenticated) return <Workspace key={session.user.id} account={session} theme={theme} toggleTheme={toggleTheme} expired={expired} reloadSession={reload}/>;
-  if (session) return <Login config={session.turnstile} github={session.oauth.github} theme={theme} toggle={toggleTheme} signedIn={reload}/>;
+  if (session) return <Login config={session.turnstile} github={session.oauth.github} canRegister={session.allowPasswordSignup} siteNotice={session.siteNotice} adminContact={session.adminContact} theme={theme} toggle={toggleTheme} signedIn={reload}/>;
   return <><header class="simple-top"><Brand/><ThemeButton theme={theme} toggle={toggleTheme}/></header>
     <main class="empty"><span role="status">{error || '正在连接墨邮…'}</span> {error && <button type="button" onClick={start}>重试</button>}</main></>;
 }

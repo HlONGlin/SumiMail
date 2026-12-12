@@ -64,6 +64,14 @@ export class InboxHub extends DurableObject<Env> {
     for (const id of ids) for (const waiter of this.waiters.get(id) ?? []) waiter.resolve(false);
   }
 
+  async closeCredentials(includeKeys: boolean) {
+    for (const socket of this.ctx.getWebSockets()) {
+      const auth = socket.deserializeAttachment() as SocketAuth | null;
+      if (includeKeys || !auth?.digest) socket.close(1008, 'Account access changed');
+    }
+    for (const group of this.waiters.values()) for (const waiter of group) waiter.resolve(false);
+  }
+
   async closeApiKey(digest: string) {
     for (const socket of this.ctx.getWebSockets()) {
       const auth = socket.deserializeAttachment() as SocketAuth | null;

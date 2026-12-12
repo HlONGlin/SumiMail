@@ -1,4 +1,5 @@
-import type { Ctx } from './types';
+import { sign, sha256Hex } from './crypto';
+import type { Ctx, Env } from './types';
 import { CACHE_PATH } from './services/cache';
 
 const WINDOW = 60_000;
@@ -7,7 +8,16 @@ const limits = new Map<string, { window: number; current: number; previous: numb
 const counters = { blocked: 0, paths: { vod: 0, php: 0, wordpress: 0, probes: 0, malformed: 0 }, rateLimited: { ip: 0, key: 0, login: 0 } };
 let prunedAt = -1;
 
-export function pathBlocked(request: Request): boolean {
+function record(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>, ip: string, category: string, status: number) {
+  const dataset = env.SECURITY_LOG;
+  if (!dataset) return;
+  const prefix = ip.includes(':') ? ip.split(':').slice(0, 3).join(':') : ip.split('.').slice(0, 3).join('.');
+  const scope = 'security:ip:' + prefix;
+  const hash = env.SESSION_SECRET ? sign(env.SESSION_SECRET, scope) : sha256Hex(scope);
+  ctx.waitUntil(hash.then(value => dataset.writeDataPoint({ indexes: [value.slice(0, 20)], blobs: [category], doubles: [status] })).catch(() => {}));
+}
+
+export function pathBlocked(request: Request, env: Env, ctx: ExecutionContext): boolean {
   let path: string;
   try {
     path = decodeURIComponent(new URL(request.url).pathname).toLowerCase();
@@ -23,6 +33,7 @@ export function pathBlocked(request: Request): boolean {
   if (reason) {
     counters.blocked++;
     counters.paths[reason]++;
+    record(env, ctx, request.headers.get('CF-Connecting-IP') ?? 'local', reason, 404);
   }
   return reason !== null;
 }
@@ -55,6 +66,7 @@ export function rateLimit(c: Ctx, kind: 'ip' | 'key' | 'login', identity: string
     return true;
   }
   counters.rateLimited[kind]++;
+  record(c.env, c.executionCtx, clientIp(c), 'rate-' + kind, 429);
   c.header('Retry-After', String(Math.ceil((remaining + WINDOW) / 1000)));
   return false;
 }

@@ -1,8 +1,8 @@
 import { useState } from 'preact/hooks';
 import { addressDomain, api, errorText, type Mailbox } from './api';
-import { Copy, formatTime, fullDate, Modal } from './ui';
+import { copyText, Copy, formatTime, fullDate, Modal } from './ui';
 
-export const matchesBox = (box: Mailbox, query: string) => (box.address + ' ' + (box.latestOtp ?? '')).toLowerCase().includes(query);
+export const matchesBox = (box: Mailbox, query: string) => ([box.address, box.note, box.latestOtp].join(' ')).toLowerCase().includes(query);
 export const inGroup = (box: Mailbox, group: string) => !group || (group === 'permanent' ? box.isPermanent : addressDomain(box.address) === group);
 
 type Selection = { selected: Set<string>; toggle: (id: string) => void };
@@ -20,7 +20,7 @@ export function Drawer({ boxes, active, select, selected, toggle, create, remove
           {rows.map(box => <div class={'box-row' + (active === box.id ? ' chosen' : '')} key={box.id}>
             {permanent ? <span class="lock" title="永久保护" aria-label="永久保护">▣</span> :
               <input type="checkbox" checked={selected.has(box.id)} onChange={() => toggle(box.id)} aria-label={'勾选 ' + box.address}/>}
-            <button type="button" class="box-link" title={box.address} onClick={() => select(box.id)} aria-pressed={active === box.id}>{box.address}</button>
+            <button type="button" class="box-link" title={box.address} onClick={() => select(box.id)} aria-pressed={active === box.id}>{box.address}{box.note && <small class="box-note">{box.note}</small>}</button>
             {!!box.unreadCount && <small class="count">{box.unreadCount}</small>}
           </div>)}
         </section>;
@@ -56,11 +56,11 @@ export function Assets({ boxes, selected, toggle, selectMany, create, remove, cl
     {(problem || notice) && <p class={'notice' + (problem ? ' error' : '')} role={problem ? 'alert' : 'status'}>{problem || notice}</p>}
     <div class="table-scroll"><table>
       <thead><tr><th scope="col"><input type="checkbox" aria-label="全选可删除邮箱" disabled={!selectable.length} checked={all} onChange={event => selectMany(selectable, event.currentTarget.checked)}/></th>
-        <th scope="col">邮箱地址</th><th scope="col">域名</th><th scope="col">到期</th><th scope="col">未读</th><th scope="col">最近验证码</th></tr></thead>
+        <th scope="col">邮箱地址</th><th scope="col">用途备注</th><th scope="col">域名</th><th scope="col">到期</th><th scope="col">未读</th><th scope="col">最近验证码</th></tr></thead>
       <tbody>{rows.map(box => <tr key={box.id}>
         <td><input type="checkbox" aria-label={'勾选 ' + box.address} disabled={box.isPermanent} checked={selected.has(box.id)} onChange={() => toggle(box.id)}/></td>
         <td><Copy value={box.address} label={box.address} className="table-address" title="复制邮箱地址"/></td>
-        <td class="muted">{addressDomain(box.address)}</td>
+        <td class="muted">{box.note || '—'}</td><td class="muted">{addressDomain(box.address)}</td>
         <td>{box.isPermanent ? <span class="accent">▣ 永久保护</span> : formatTime(box.expiresAt, fullDate)}</td>
         <td>{box.unreadCount}</td><td>{box.latestOtp ? <Copy className="otp-chip" value={box.latestOtp} label={box.latestOtp}/> : '—'}</td>
       </tr>)}</tbody>
@@ -68,13 +68,23 @@ export function Assets({ boxes, selected, toggle, selectMany, create, remove, cl
   </Modal>;
 }
 
-export function CreateBoxes({ domains, initial, quota, close, created }: {
-  domains: string[]; initial: number; quota: string; close: () => void; created: (count: number) => Promise<void>;
+export function ExpiryOptions() {
+  return <><option value="3600000">1 小时</option><option value="86400000">1 天</option><option value="604800000">7 天</option><option value="0">永久</option></>;
+}
+
+export function CreateBoxes({ domains, initial, quota, defaultExpiry, close, created }: {
+  domains: string[]; initial: number; quota: string; defaultExpiry: number; close: () => void; created: () => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [results, setResults] = useState<{ id: string; email: string }[]>();
+  const [copied, setCopied] = useState(false);
   return <Modal title={initial > 1 ? '批量建箱' : '速建邮箱'} close={close}>
-    <form class="form-pad" onSubmit={async event => {
+    {results ? <div class="form-pad"><p role="status">已创建 {results.length} 个邮箱{copied ? ' · ✓ 地址已复制' : ''}</p>
+      <ul class="created-list">{results.map(row => <li key={row.id}><code>{row.email}</code></li>)}</ul>
+      <div class="inline"><Copy value={results.map(row => row.email).join('\n')} label="复制全部纯文本"/>
+        <Copy value={JSON.stringify({ emails: results }, null, 2)} label="复制 JSON（gmail-factory）"/><button type="button" class="primary" onClick={close}>完成</button></div>
+    </div> : <form class="form-pad" onSubmit={async event => {
       event.preventDefault();
       const form = new FormData(event.currentTarget);
       const prefix = String(form.get('prefix')).trim();
@@ -88,7 +98,12 @@ export function CreateBoxes({ domains, initial, quota, close, created }: {
       }));
       setError('');
       setBusy(true);
-      try { await api('/v2/emails/batch', 'POST', { emails }); await created(count); }
+      try {
+        const result = await api<{ emails: { id: string; email: string }[] }>('/v2/emails/batch', 'POST', { emails });
+        setResults(result.emails);
+        if (result.emails.length === 1) setCopied(await copyText(result.emails[0].email).then(() => true, () => false));
+        await created();
+      }
       catch (failure) { setError(errorText(failure)); }
       finally { setBusy(false); }
     }}>
@@ -96,14 +111,14 @@ export function CreateBoxes({ domains, initial, quota, close, created }: {
       <p class="muted">批量使用自定义前缀时，地址会追加 -01、-02 等序号。</p>
       <label>收件域名<select name="domain" required>{domains.map(domain => <option key={domain}>{domain}</option>)}</select></label>
       <div class="form-columns">
-        <label>有效期<select name="expiry" defaultValue="86400000">
-          <option value="3600000">1 小时</option><option value="86400000">1 天</option><option value="604800000">7 天</option><option value="0">永久</option>
+        <label>有效期<select name="expiry" defaultValue={String(defaultExpiry)}>
+          <ExpiryOptions/>
         </select></label>
         <label>数量<input name="count" type="number" min={1} max={50} defaultValue={initial} required/></label>
       </div>
       <p class="muted">{quota}</p>
       {error && <p class="error" role="alert">{error}</p>}
       <footer class="inline end"><button type="button" onClick={close}>取消</button><button type="submit" class="primary" disabled={busy || !domains.length}>{busy ? '创建中…' : '创建邮箱'}</button></footer>
-    </form>
+    </form>}
   </Modal>;
 }

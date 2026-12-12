@@ -1,7 +1,7 @@
 /// <reference types="@cloudflare/vitest-plugin/types" />
-import { applyD1Migrations, createExecutionContext, evictDurableObject, waitOnExecutionContext, type D1Migration } from 'cloudflare:test';
+import { SELF, applyD1Migrations, createExecutionContext, evictDurableObject, waitOnExecutionContext, type D1Migration } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index';
 import { legacyPasswordMatches } from '../src/crypto';
@@ -81,15 +81,15 @@ describe('MoeMail compatibility on migrated D1', () => {
     const response = await request(path);
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
-    expect(await response.json()).toEqual(anonymous);
+    expect(await response.json()).toMatchObject(anonymous);
     const cookie = { headers: { Cookie: emperorCookie } };
     const signedIn = await request(path, cookie, null);
     expect(signedIn.status).toBe(200);
-    expect(await signedIn.json()).toEqual({
+    expect(await signedIn.json()).toMatchObject({
       authenticated: true, user: { id: 'u1', username: 'holi', name: 'holi', roles: [{ name: 'emperor' }] },
       realtimeMode: 'do', emailDomains: domain, maxEmails: '30',
     });
-    expect(await (await request(path, { headers: { Cookie: emperorCookie + 'a' } }, null)).json()).toEqual(anonymous);
+    expect(await (await request(path, { headers: { Cookie: emperorCookie + 'a' } }, null)).json()).toMatchObject(anonymous);
     expect(await (await request(path, cookie, null, { ...env, INBOX_HUB: undefined })).json()).toMatchObject({ realtimeMode: 'etag' });
     expect((await request('/api/me')).status).toBe(403);
   });
@@ -120,7 +120,7 @@ describe('MoeMail compatibility on migrated D1', () => {
     await env.SITE_CONFIG.put('TURNSTILE_ENABLED', 'true');
     try {
       const bootstrap = await request('/api/auth/session', {}, null, env, base);
-      expect(await bootstrap.json()).toEqual({
+      expect(await bootstrap.json()).toMatchObject({
         authenticated: false, turnstile: { enabled: true, siteKey: 'public-turnstile-fixture' }, oauth: { github: false },
       });
       expect((await request(loginPath, json('POST', credentials), null, env, base)).status).toBe(400);
@@ -190,7 +190,7 @@ describe('MoeMail compatibility on migrated D1', () => {
   it('guards scans before touching any binding and restricts stats to the Emperor', async () => {
     const access = { headers: { Cookie: emperorCookie } };
     const before = await (await request('/api/v2/security/stats', access, null)).json<{ blocked: number; paths: Record<string, number> }>();
-    const unavailable = new Proxy({} as Env, { get() { throw new Error('Binding accessed'); } });
+    const unavailable = new Proxy({} as Env, { get(_target, key) { if (key !== 'SECURITY_LOG') throw new Error('Binding accessed'); } });
     for (const path of ['/vod/player.html', '/some/evil.php', '/wp-login', '/%76od/player.html']) {
       expect((await request(path, undefined, null, unavailable)).status).toBe(404);
     }
@@ -356,7 +356,7 @@ describe('GitHub OAuth on the MoeMail schema', () => {
   it('publishes only OAuth availability and issues signed state with a legacy redirect URI and PKCE', async () => {
     for (const [settings, enabled] of [[bindings, true], [{ ...bindings, AUTH_GITHUB_SECRET: '' }, false]] as const) {
       const response = await request('/api/auth/session', {}, null, settings);
-      expect(await response.json()).toEqual({ authenticated: false, turnstile: { enabled: false, siteKey: 'public-turnstile-fixture' }, oauth: { github: enabled } });
+      expect(await response.json()).toMatchObject({ authenticated: false, turnstile: { enabled: false, siteKey: 'public-turnstile-fixture' }, oauth: { github: enabled } });
     }
     expect((await request(oauthStart, {}, null, env)).status).toBe(404);
     const { location, state, cookie } = await start();
@@ -404,7 +404,7 @@ describe('GitHub OAuth on the MoeMail schema', () => {
       env.DB.prepare("INSERT INTO user (id, name, email) VALUES ('github-legacy', NULL, 'legacy-github@example.org')"),
       env.DB.prepare("INSERT INTO user_role (user_id, role_id) VALUES ('github-legacy', 'r1')"),
       env.DB.prepare("INSERT INTO account (userId, type, provider, providerAccountId) VALUES ('github-legacy', 'oauth', 'github', '801001')"),
-      env.DB.prepare("INSERT INTO email VALUES ('github-old-box', 'old-gh@example.org', 'github-legacy', ?, ?)").bind(Date.now(), PERMANENT),
+      env.DB.prepare("INSERT INTO email (id, address, userId, created_at, expires_at) VALUES ('github-old-box', 'old-gh@example.org', 'github-legacy', ?, ?)").bind(Date.now(), PERMANENT),
     ]);
     const upstream = mockGitHub({ id: 801001, login: 'renamed-github', email: 'changed@example.org' });
     try {
@@ -499,7 +499,7 @@ describe('v2 inbox and Worker events', () => {
     const path = '/api/v2/mailboxes';
     const db = env.DB;
     await db.batch([
-      db.prepare("INSERT INTO email VALUES ('index-live', ?, 'u1', ?, ?), ('index-expired', ?, 'u1', ?, ?), ('index-other', ?, 'u2', ?, ?)")
+      db.prepare("INSERT INTO email (id, address, userId, created_at, expires_at) VALUES ('index-live', ?, 'u1', ?, ?), ('index-expired', ?, 'u1', ?, ?), ('index-other', ?, 'u2', ?, ?)")
         .bind('index-live@' + domain, now, now + 10_000, 'index-expired@' + domain, now, now - 1, 'index-other@' + domain, now, now + 60_000),
       db.prepare("INSERT INTO message (id, emailId, subject, content, type, received_at, sent_at, otp_code, is_read) VALUES ('index-otp', 'index-live', '', '', 'received', ?, ?, '849217', 0), ('index-sent', 'index-live', '', '', 'sent', ?, ?, '999999', 0)")
         .bind(now, now, now + 1, now + 1),
@@ -509,7 +509,7 @@ describe('v2 inbox and Worker events', () => {
       const tag = response.headers.get('ETag')!;
       expect(tag).toMatch(new RegExp('^"' + (now + 10_000) + '\\.'));
       const { mailboxes } = await response.json<{ mailboxes: { id: string }[] }>();
-      expect(mailboxes[0]).toEqual({ id: 'index-live', address: 'index-live@' + domain, createdAt: now, expiresAt: now + 10_000, isPermanent: false, unreadCount: 1, latestOtp: '849217' });
+      expect(mailboxes[0]).toMatchObject({ id: 'index-live', address: 'index-live@' + domain, createdAt: now, expiresAt: now + 10_000, isPermanent: false, unreadCount: 1, latestOtp: '849217' });
       expect(mailboxes.find(item => item.id === box)).toMatchObject({ isPermanent: true });
       expect(mailboxes.map(item => item.id)).not.toContain('index-expired');
       expect(mailboxes.map(item => item.id)).not.toContain('index-other');
@@ -562,10 +562,13 @@ describe('v2 inbox and Worker events', () => {
     expect(await env.DB.prepare("SELECT count(*) AS total FROM email WHERE userId = 'u2'").first('total')).toBe(20);
   });
 
-  async function inbound(name: string, text: string) {
+  async function inbound(name: string, text: string, multipart = false) {
     const sender = 'noreply@github.com';
     const target = name + '@' + domain;
-    const headers = new Headers({ From: sender, To: target, Subject: 'GitHub security code', 'Content-Type': 'text/plain' });
+    const headers = new Headers({ From: sender, To: target, Subject: 'GitHub security code', 'Content-Type': multipart ? 'multipart/mixed; boundary=fixture-boundary' : 'text/plain' });
+    if (multipart) text = '--fixture-boundary\r\nContent-Type: text/plain\r\n\r\n' + text +
+      '\r\n--fixture-boundary\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=sample.bin\r\n' +
+      'Content-Transfer-Encoding: base64\r\n\r\nYWJj\r\n--fixture-boundary--\r\n';
     const raw = new TextEncoder().encode(Array.from(headers, ([key, value]) => key + ': ' + value).join('\r\n') + '\r\n\r\n' + text);
     const setReject = vi.fn();
     const ctx = createExecutionContext();
@@ -613,10 +616,45 @@ describe('v2 inbox and Worker events', () => {
     }
   });
 
+  it('persists attachment metadata and signs Webhook and Telegram notifications', async () => {
+    const path = '/api/v2/notifications';
+    const telegramBotToken = '123456:' + 'a'.repeat(32);
+    const webhookSecret = 'signature-fixture';
+    const cookie = { headers: { Cookie: emperorCookie } };
+    const hook = 'https://notify.example.com/sumimail';
+    const telegramEndpoint = 'https://api.telegram.org/bot' + telegramBotToken + '/sendMessage';
+    expect((await request(path, json('POST', { telegramEnabled: true, telegramChatId: '-1234', telegramBotToken, webhookSecret }, emperorCookie), null)).status).toBe(200);
+    expect(await (await request(path, cookie, null)).json()).toEqual({
+      telegramEnabled: true, telegramChatId: '-1234', telegramTokenSet: true, webhookSigned: true,
+    });
+    expect((await request('/api/webhook', json('POST', { enabled: true, url: hook }, emperorCookie), null)).status).toBe(200);
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ ok: true }));
+    try {
+      expect(await inbound('Legacy', 'Your security code is 640921.', true)).not.toHaveBeenCalled();
+      const record = await env.DB.prepare("SELECT id, attachments_json FROM message WHERE otp_code = '640921'").first<{ id: string; attachments_json: string }>();
+      const attachments = [{ filename: 'sample.bin', mimeType: 'application/octet-stream', size: 3 }];
+      expect(JSON.parse(record!.attachments_json)).toEqual(attachments);
+      const detail = '/api/emails/' + box + '/' + record!.id;
+      expect(await (await request(detail + '?view=reader')).json()).toMatchObject({ message: { attachments } });
+      expect((await (await request(detail)).json<{ message: object }>()).message).not.toHaveProperty('attachments');
+      const webhookCall = fetchMock.mock.calls.find(([url]) => String(url) === hook)!;
+      const body = String(webhookCall[1]?.body);
+      expect(new Headers(webhookCall[1]?.headers).get('X-SumiMail-Signature')).toBe('sha256=' + createHmac('sha256', webhookSecret).update(body).digest('hex'));
+      expect(JSON.parse(body)).toMatchObject({ toAddress: 'Legacy@' + domain, subject: 'GitHub security code' });
+      const telegram = fetchMock.mock.calls.find(([url]) => url === telegramEndpoint)!;
+      expect(JSON.parse(String(telegram[1]?.body))).toMatchObject({ chat_id: '-1234', text: expect.stringContaining('640921') });
+      expect((await request(path + '/telegram/test', json('POST', {}, emperorCookie), null)).status).toBe(200);
+      expect(fetchMock.mock.calls.filter(([url]) => url === telegramEndpoint)).toHaveLength(2);
+    } finally {
+      fetchMock.mockRestore();
+      await env.DB.batch([env.DB.prepare("DELETE FROM webhook WHERE user_id = 'u1'"), env.DB.prepare("DELETE FROM user_notification WHERE user_id = 'u1'")]);
+    }
+  });
+
   it('rejects mail to expired mailboxes and cron cascades through expired messages', async () => {
     const db = env.DB;
     await db.batch([
-      db.prepare("INSERT INTO email VALUES ('expired', ?, 'u1', ?, ?)").bind('expired@' + domain, receivedAt, Date.now() - 1000),
+      db.prepare("INSERT INTO email (id, address, userId, created_at, expires_at) VALUES ('expired', ?, 'u1', ?, ?)").bind('expired@' + domain, receivedAt, Date.now() - 1000),
       db.prepare("INSERT INTO message (id, emailId, subject, content, received_at, sent_at) VALUES ('expired-message','expired','Old','Old',?,?)").bind(receivedAt, receivedAt),
     ]);
     expect(await inbound('expired', 'Security code 123456')).toHaveBeenCalledOnce();
@@ -626,5 +664,192 @@ describe('v2 inbox and Worker events', () => {
     expect(await db.prepare("SELECT id FROM email WHERE id = 'expired'").first()).toBeNull();
     expect(await db.prepare("SELECT id FROM message WHERE id = 'expired-message'").first()).toBeNull();
     expect(await db.prepare('SELECT id FROM email WHERE id = ?').bind(box).first('id')).toBe(box);
+  });
+});
+
+
+describe('Phase 3 administration and inbox', () => {
+  const users = '/api/v2/admin/users';
+  const cookieRequest = (path: string, Cookie = emperorCookie) => request(path, { headers: { Cookie } }, null);
+  const adminMutation = (path: string, method: string, data: object = {}) => request(path, json(method, data, emperorCookie), null);
+  const passwordPath = '/api/v2/account/password';
+
+  it('administers only non-Emperor users and invalidates their sessions and deleted keys', async () => {
+    expect((await request(users)).status).toBe(403);
+    expect((await cookieRequest(users, dukeCookie)).status).toBe(403);
+    const fields = { username: 'managed-fixture', password, email: 'managed@example.org', name: 'Managed Fixture', role: 'duke' };
+    const created = await adminMutation(users, 'POST', fields);
+    expect(created.status).toBe(201);
+    const { id } = await created.json<{ id: string }>();
+    const path = users + '/' + id;
+    expect((await adminMutation(users, 'POST', { ...fields, username: 'MANAGED-fixture', email: 'alternate@example.org' })).status).toBe(409);
+    expect((await adminMutation(users, 'POST', { ...fields, role: 'emperor' })).status).toBe(400);
+    expect(await (await cookieRequest(users + '?search=Managed%20Fixture&limit=1')).json()).toEqual({
+      users: [{ id, username: fields.username, email: fields.email, name: fields.name, roles: ['duke'], githubLinked: false, activeMailboxes: 0, receivedMessages: 0 }], nextOffset: null,
+    });
+    expect(await (await cookieRequest(users + '?limit=1')).json()).toMatchObject({ nextOffset: 1 });
+    const firstCookie = await login(fields.username);
+    const keyRes = await request('/api/api-keys', json('POST', { name: 'managed' }, firstCookie), null);
+    expect(keyRes.status).toBe(200);
+    const { key } = await keyRes.json<{ key: string }>();
+    expect((await request('/api/v2/mailboxes', {}, key)).status).toBe(200);
+    const oldFeed = await cookieRequest('/api/v2/feed', firstCookie);
+    expect((await adminMutation(path + '/role', 'PATCH', { role: 'knight' })).status).toBe(200);
+    expect((await request('/api/v2/feed', { headers: { Cookie: firstCookie, 'If-None-Match': oldFeed.headers.get('ETag')! } }, null)).status).toBe(401);
+    const secondCookie = await login(fields.username);
+    expect(await (await cookieRequest('/api/auth/session', secondCookie)).json()).toMatchObject({ user: { roles: [{ name: 'knight' }] } });
+    expect((await adminMutation(path + '/password', 'PATCH', { password: 'changed-fixture-password' })).status).toBe(200);
+    expect((await request('/api/auth/login', json('POST', { username: fields.username, password }), null)).status).toBe(401);
+    const newLogin = await request('/api/auth/login', json('POST', { username: fields.username, password: 'changed-fixture-password' }), null);
+    expect(newLogin.status).toBe(200);
+    expect((await cookieRequest('/api/v2/feed', secondCookie)).status).toBe(401);
+    for (const [suffix, method, body] of [['/role', 'PATCH', { role: 'civilian' }], ['/password', 'PATCH', { password }], ['', 'DELETE', {}]] as const) {
+      expect((await adminMutation(users + '/u1' + suffix, method, body)).status).toBe(403);
+    }
+    expect((await adminMutation(path, 'DELETE')).status).toBe(200);
+    expect((await request('/api/v2/mailboxes', {}, key)).status).toBe(401);
+    expect((await cookieRequest('/api/v2/feed', newLogin.headers.get('Set-Cookie')!.split(';', 1)[0])).status).toBe(401);
+    expect(await (await cookieRequest('/api/v2/admin/overview')).json()).toMatchObject({ users: expect.any(Number), permanentMailboxes: expect.any(Number), realtimeMode: 'do' });
+  });
+
+  it('lets a username-less GitHub account set a legacy password and requires it on later changes', async () => {
+    await env.DB.prepare("INSERT INTO user (id, name) VALUES ('passwordless-legacy', 'GitHub Fixture')").run();
+    await env.DB.prepare("INSERT INTO account (userId, type, provider, providerAccountId) VALUES ('passwordless-legacy', 'oauth', 'github', '94381')").run();
+    const { issueSession } = await import('../src/services/auth');
+    const { Hono } = await import('hono');
+    const app = new Hono<import('../src/types').App>();
+    app.get('/', async c => { await issueSession(c, 'passwordless-legacy', ['civilian'], null); return c.body(null); });
+    const previous = (await app.fetch(new Request(origin), env)).headers.get('Set-Cookie')!.split(';', 1)[0];
+    const change = (data: object, cookie: string) => request(passwordPath, json('POST', data, cookie), null);
+    try {
+      expect(await (await cookieRequest('/api/auth/session', previous)).json()).toMatchObject({ hasPassword: false, hasUsername: false, githubLinked: true });
+      expect((await request(passwordPath, json('POST', { password }))).status).toBe(403);
+      const set = await change({ password, username: 'passwordless-local' }, previous);
+      expect(set.status).toBe(200);
+      const current = set.headers.get('Set-Cookie')!.split(';', 1)[0];
+      expect((await change({ password, oldPassword: 'wrong-password' }, current)).status).toBe(403);
+      expect((await change({ password: 'another-password', oldPassword: password }, current)).status).toBe(200);
+      expect((await change({ password, oldPassword: 'another-password' }, previous)).status).toBe(401);
+      const expected = createHash('sha256').update('another-passwordfixture-moe-salt').digest('base64');
+      expect(await env.DB.prepare("SELECT password FROM user WHERE id = 'passwordless-legacy'").first('password')).toBe(expected);
+    } finally { await env.DB.prepare("DELETE FROM user WHERE id = 'passwordless-legacy'").run(); }
+  });
+
+  it('takes signup switches from KV, verifies Turnstile and clears the write-only secret', async () => {
+    const url = '/api/auth/register';
+    const fields = { username: 'registered-local', password };
+    const config = { defaultRole: 'knight', emailDomains: domain, adminContact: 'admin@example.org', maxEmails: '30' };
+    const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ success: true, hostname: 'sumimail.example.org' }));
+    try {
+      expect((await request(url, json('POST', fields), null)).status).toBe(403);
+      expect((await adminMutation('/api/config', 'POST', { ...config, allowPasswordSignup: true, allowGithubSignup: false,
+        defaultExpiry: 3_600_000, siteNotice: 'Fixture notice', turnstile: { enabled: true, siteKey: 'public-key', secretKey: 'private-key' } })).status).toBe(200);
+      expect(await (await request('/api/auth/session', {}, null)).json()).toMatchObject({ allowPasswordSignup: true, siteNotice: 'Fixture notice' });
+      expect((await request(url, json('POST', fields), null)).status).toBe(400);
+      const response = await request(url, json('POST', { ...fields, turnstileToken: 'example-token' }), null);
+      expect(response.status).toBe(201);
+      expect(String(upstream.mock.calls[0][0])).toContain('/siteverify');
+      const Cookie = response.headers.get('Set-Cookie')!.split(';', 1)[0];
+      expect(await (await cookieRequest('/api/auth/session', Cookie)).json()).toMatchObject({ defaultExpiry: 3_600_000, user: { roles: [{ name: 'knight' }] } });
+      const { githubSignupAllowed } = await import('../src/services/config');
+      expect(await githubSignupAllowed({ ...env, ALLOW_GITHUB_SIGNUP: 'true' })).toBe(false);
+      expect(await (await request('/api/config')).text()).not.toContain('private-key');
+    } finally {
+      upstream.mockRestore();
+      await adminMutation('/api/config', 'POST', { ...config, defaultRole: 'civilian', siteNotice: '', adminContact: '', defaultExpiry: 86_400_000,
+        allowPasswordSignup: false, allowGithubSignup: false, turnstile: { enabled: false, siteKey: '', clearSecretKey: true } });
+      await env.DB.prepare("DELETE FROM user WHERE username = 'registered-local'").run();
+    }
+    expect(await env.SITE_CONFIG.get('TURNSTILE_SECRET_KEY')).toBeNull();
+    expect((await request(url, json('POST', fields), null)).status).toBe(403);
+  });
+
+  it('searches account-wide and invalidates single-box summaries on mark-all-read', async () => {
+    const path = '/api/emails/' + box + '?view=feed';
+    const original = await cookieRequest(path);
+    const tag = original.headers.get('ETag')!;
+    expect(await original.json()).toMatchObject({ messages: expect.arrayContaining([expect.objectContaining({ id: 'legacy-message' })]) });
+    const never = vi.fn(() => { throw new Error('D1 accessed on conditional session'); });
+    const overrides = { ...env, DB: { prepare: never } as unknown as D1Database };
+    expect((await request(path, { headers: { Cookie: emperorCookie, 'If-None-Match': tag } }, null, overrides)).status).toBe(304);
+    expect(never).not.toHaveBeenCalled();
+    const search = '/api/v2/search?q=test%20body';
+    expect(await (await request(search)).json()).toMatchObject({ messages: [expect.objectContaining({ id: 'legacy-message' })] });
+    expect(await (await cookieRequest(search, dukeCookie)).json()).toMatchObject({ messages: [] });
+    expect((await request('/api/v2/search')).status).toBe(400);
+    const marked = await request('/api/v2/feed/mark-all-read', json('POST', {}));
+    expect(await marked.json()).toMatchObject({ changed: expect.any(Number) });
+    const list = await request(path, { headers: { Cookie: emperorCookie, 'If-None-Match': tag } }, null);
+    expect(list.status).toBe(200);
+    expect((await list.json<{ messages: { isRead: boolean }[] }>()).messages.every(item => item.isRead)).toBe(true);
+    expect(await (await request('/api/v2/feed/mark-all-read', json('POST', {}))).json()).toEqual({ changed: 0 });
+  });
+
+  it('paginates permanent-box history beyond the aggregate feed limit', async () => {
+    const db = env.DB;
+    const now = Date.now();
+    const values = ['archive-regression', 'stream-regression'];
+    await db.batch([
+      db.prepare("INSERT INTO email (id,address,userId,created_at,expires_at) VALUES (?, 'archive-regression@example.org', 'u1', ?, ?), (?, 'stream-regression@example.org', 'u1', ?, ?)")
+        .bind(values[0], now, PERMANENT, values[1], now, PERMANENT),
+      db.prepare(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<150)
+        INSERT INTO message(id,emailId,subject,content,received_at,sent_at) SELECT 'history-row-'||n,
+        CASE WHEN n<=55 THEN ? ELSE ? END, 'History fixture', 'Archive body', ?+n, ?+n FROM seq`)
+        .bind(values[0], values[1], now, now),
+    ]);
+    try {
+      const all = await (await request('/api/v2/feed?limit=100')).json<{ messages: { id: string }[] }>();
+      expect(all.messages.some(item => item.id === 'history-row-1')).toBe(false);
+      const path = '/api/emails/' + values[0] + '?view=feed';
+      const first = await (await cookieRequest(path)).json<{ messages: object[]; nextCursor: string; total: number }>();
+      expect(first.messages).toHaveLength(50);
+      expect(first.total).toBe(55);
+      const next = await (await cookieRequest(path + '&cursor=' + encodeURIComponent(first.nextCursor))).json<{ messages: { id: string }[] }>();
+      expect(next.messages.map(item => item.id)).toEqual([5, 4, 3, 2, 1].map(index => 'history-row-' + index));
+    } finally { await db.prepare('DELETE FROM email WHERE id IN (?, ?)').bind(...values).run(); }
+  });
+
+  it('extends temporary mailboxes, protects permanence, saves notes and cleans expired mail', async () => {
+    const created = await request('/api/emails/generate', json('POST', { domain, name: 'phase3-temporary', expiryTime: 3_600_000 }));
+    expect(created.status).toBe(200);
+    const { id } = await created.json<{ id: string }>();
+    const path = '/api/v2/emails/' + id;
+    const expiry = await env.DB.prepare('SELECT expires_at FROM email WHERE id = ?').bind(id).first<number>('expires_at');
+    expect(await (await request(path, json('PATCH', { expiryTime: 3_600_000, note: 'Research' }))).json()).toMatchObject({ expiresAt: expiry! + 3_600_000, note: 'Research', isPermanent: false });
+    expect((await request(path, json('PATCH', { note: 'Other account' }, dukeCookie), null)).status).toBe(404);
+    expect(await (await request(path, json('PATCH', { expiryTime: 0 }))).json()).toMatchObject({ expiresAt: PERMANENT, isPermanent: true });
+    expect(await (await request(path, json('PATCH', { expiryTime: 3_600_000, note: '' }))).json()).toMatchObject({ expiresAt: PERMANENT, note: null });
+    expect(await (await request('/api/v2/emails/batch-delete', json('POST', { ids: [id] }))).json()).toEqual({ deletedIds: [], protectedIds: [id] });
+    await env.DB.prepare("INSERT INTO email (id,address,userId,created_at,expires_at) VALUES ('phase3-expired','phase3-expired@example.org','u1',?,?)").bind(receivedAt, Date.now() - 1).run();
+    expect((await request('/api/v2/admin/cleanup', json('POST', {}, dukeCookie), null)).status).toBe(403);
+    expect(await (await adminMutation('/api/v2/admin/cleanup', 'POST')).json()).toEqual({ deleted: 1 });
+    await request('/api/emails/' + id, { method: 'DELETE' });
+  });
+
+  it('emits pseudonymous Analytics Engine points for blocked and rate-limited requests', async () => {
+    const writeDataPoint = vi.fn();
+    const settings = { ...env, SECURITY_LOG: { writeDataPoint } };
+    const ip = '198.51.100.27';
+    expect((await request('/vod/player.html', { headers: { 'CF-Connecting-IP': ip } }, null, settings)).status).toBe(404);
+    expect(writeDataPoint).toHaveBeenCalledWith({ indexes: [expect.stringMatching(/^[\w-]{20}$/)], blobs: ['vod'], doubles: [404] });
+    const options = json('POST', {});
+    options.headers = { 'CF-Connecting-IP': ip };
+    for (let index = 0; index < 16; index++) await request('/api/auth/login', options, null, settings);
+    expect(writeDataPoint).toHaveBeenLastCalledWith({ indexes: [writeDataPoint.mock.calls[0][0].indexes[0]], blobs: ['rate-login'], doubles: [429] });
+    expect(JSON.stringify(writeDataPoint.mock.calls)).not.toContain(ip);
+  });
+
+  it('serves build assets and the manifest while sharing routes reach the SPA', async () => {
+    const home = await SELF.fetch(origin + '/');
+    const html = await home.text();
+    expect(home.status).toBe(200);
+    const bundle = /src="(\/assets\/[^"]+\.js)"/.exec(html)?.[1];
+    expect(bundle).toBeTruthy();
+    const [js, manifest, shared, probe] = await Promise.all([bundle!, '/manifest.webmanifest', '/shared/sample_token', '/vod/player.html'].map(path => SELF.fetch(origin + path)));
+    expect(js.status).toBe(200);
+    expect(js.headers.get('Content-Type')).toContain('javascript');
+    expect(await manifest.json()).toMatchObject({ start_url: '/', display: 'standalone' });
+    expect(await shared.text()).toBe(html);
+    expect(probe.status).toBe(404);
   });
 });

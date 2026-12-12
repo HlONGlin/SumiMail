@@ -2,13 +2,15 @@ export interface TurnstileConfig { enabled: boolean; siteKey: string }
 export interface Profile {
   id: string; username: string; name: string; roles: { name: string }[];
 }
-export interface Account {
-  authenticated: true; user: Profile; realtimeMode: 'do' | 'etag'; emailDomains: string; maxEmails: string;
+export interface SiteNotice { siteNotice: string; adminContact: string }
+export interface Account extends SiteNotice {
+  authenticated: true; user: Profile; realtimeMode: 'do' | 'etag'; emailDomains: string; maxEmails: string; defaultExpiry: number;
+  githubLinked: boolean; hasPassword: boolean; hasUsername: boolean;
 }
-export type Session = Account | { authenticated: false; turnstile: TurnstileConfig; oauth: { github: boolean } };
+export type Session = Account | (SiteNotice & { authenticated: false; turnstile: TurnstileConfig; oauth: { github: boolean }; allowPasswordSignup: boolean });
 export interface Mailbox {
   id: string; address: string; createdAt: number; expiresAt: number;
-  isPermanent: boolean; unreadCount: number; latestOtp: string | null;
+  isPermanent: boolean; unreadCount: number; latestOtp: string | null; note: string | null;
 }
 export interface FeedMessage {
   id: string; emailId: string; email: string; from: string | null; subject: string;
@@ -18,11 +20,13 @@ export interface MailSummary {
   id: string; from_address: string | null; to_address: string | null; subject: string;
   received_at: number | string; sent_at: number | string;
 }
-export interface MailDetail extends MailSummary { content: string; html: string | null }
+export interface MailDetail extends MailSummary {
+  content: string; html: string | null; attachments?: { filename: string | null; mimeType: string; size: number }[];
+}
 export interface Feed { messages: FeedMessage[]; nextCursor: string | null; total: number }
 export interface SharedFeed { messages: MailSummary[]; nextCursor: string | null; total: number }
-export interface SiteConfig {
-  emailDomains: string; maxEmails: string; defaultRole: string; adminContact: string; turnstile: TurnstileConfig;
+export interface SiteConfig extends SiteNotice {
+  emailDomains: string; maxEmails: string; defaultRole: string; turnstile: TurnstileConfig; defaultExpiry: number; allowGithubSignup: boolean; allowPasswordSignup: boolean;
 }
 export interface ApiKey { id: string; name: string; enabled: boolean; expiresAt: string | null }
 export interface Webhook { enabled: boolean; url: string }

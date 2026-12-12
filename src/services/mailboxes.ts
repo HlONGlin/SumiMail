@@ -1,13 +1,14 @@
 import { decodeBase64, encodeBase64, token } from '../crypto';
 import { fail } from '../http';
 import type { Ctx, EmailRow, Env, SqlValue } from '../types';
-import { publicConfig } from './config';
+import { EXPIRIES, publicConfig } from './config';
 import { inboxHub } from './inbox-hub';
 import { userVersion, boxVersion, publishVersion } from './versions';
 
 export const PERMANENT = Date.UTC(9999, 0, 1);
 export const EMAIL_COLUMNS = 'id, address, userId, created_at, expires_at';
 export const RECEIVED = "type IS NOT 'sent'";
+export const FEED_COLUMNS = 'm.id, m.emailId, e.address email, m.from_address "from", m.subject, m.received_at receivedAt, m.otp_code otp, m.verify_link verifyLink, m.is_read isRead';
 export const MESSAGE_HEAD = 'id, from_address, to_address, subject, sent_at, received_at';
 export const MESSAGE_BODY = MESSAGE_HEAD + ', content, html';
 
@@ -45,7 +46,6 @@ export function page<T extends { id: string }>(rows: T[], limit: number, timesta
 }
 
 interface NewMailbox { id: string; address: string; expiresAt: number }
-const expiries = [0, 3_600_000, 86_400_000, 604_800_000];
 
 export async function createMailboxes(c: Ctx, inputs: unknown[]) {
   if (!inputs.length || inputs.length > 50) fail(400, 'Provide between 1 and 50 mailboxes');
@@ -57,8 +57,8 @@ export async function createMailboxes(c: Ctx, inputs: unknown[]) {
   const mailboxes: NewMailbox[] = [];
   for (const input of inputs) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) fail(400, 'Invalid mailbox');
-    const { name, expiryTime, domain } = input as Record<string, unknown>;
-    if (typeof expiryTime !== 'number' || !expiries.includes(expiryTime)) fail(400, 'Invalid expiryTime');
+    const { name, expiryTime = config.defaultExpiry, domain } = input as Record<string, unknown>;
+    if (typeof expiryTime !== 'number' || !EXPIRIES.includes(expiryTime)) fail(400, 'Invalid expiryTime');
     if (typeof domain !== 'string' || !domains.includes(domain.toLowerCase())) fail(400, 'Invalid domain');
     if (name !== undefined && (typeof name !== 'string' || (name !== '' &&
       !/^[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~]+(?:\.[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~]+)*$/.test(name)) || name.length > 64)) {
