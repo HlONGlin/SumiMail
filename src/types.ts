@@ -1,0 +1,37 @@
+import type { Context } from 'hono';
+import type { InboxHub } from './services/inbox-hub';
+
+export interface Env {
+  DB: D1Database;
+  SITE_CONFIG: KVNamespace;
+  ASSETS?: Fetcher;
+  INBOX_HUB?: DurableObjectNamespace<InboxHub>;
+  REALTIME_MODE?: 'do' | 'etag';
+  AUTH_SECRET?: string;
+  SESSION_SECRET?: string;
+}
+
+export type Role = 'emperor' | 'duke' | 'knight' | 'civilian';
+export type Principal = {
+  userId: string;
+  roles: Role[];
+  expiresAt: number;
+} & ({ kind: 'session' } | { kind: 'key'; digest: string });
+export type App = { Bindings: Env; Variables: { principal: Principal } };
+export type Ctx = Context<App>;
+export type SqlValue = string | number | null;
+
+export interface EmailRow {
+  id: string;
+  address: string;
+  userId: string | null;
+  created_at: number;
+  expires_at: number;
+}
+
+export interface OtpSummary {
+  otp: string | null;
+  verifyLink: string | null;
+  from: string | null;
+  receivedAt: number | null;
+}

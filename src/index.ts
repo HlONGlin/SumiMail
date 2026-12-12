@@ -1,0 +1,58 @@
+import { Hono } from 'hono';
+import { HTTPException } from 'hono/http-exception';
+import { fail } from './http';
+import { keys } from './routes/keys';
+import { privateShares, publicShares } from './routes/shares';
+import { mail } from './routes/v1-mail';
+import { v2 } from './routes/v2-mail';
+import { webhooks } from './routes/webhooks';
+import { clientIp, pathBlocked, rateLimit } from './security';
+import { authenticate, login, logout, requireAccess } from './services/auth';
+import { publicConfig, saveConfig } from './services/config';
+import { cleanup, receive } from './services/receive';
+import type { App, Env } from './types';
+
+export { InboxHub } from './services/inbox-hub';
+
+const app = new Hono<App>({ strict: false });
+app.use('/api/*', async (c, next) => {
+  c.header('Cache-Control', 'no-store');
+  c.header('X-Content-Type-Options', 'nosniff');
+  if (!rateLimit(c, 'ip', clientIp(c), 600)) return c.json({ error: 'Too many requests' }, 429);
+  await next();
+});
+app.onError((error, c) => {
+  if (error instanceof HTTPException) return c.json({ error: error.message }, error.status);
+  console.error('SumiMail handler failed', error.name);
+  return c.json({ error: 'Internal server error' }, 500);
+});
+app.notFound(c => c.json({ error: 'Not found' }, 404));
+
+app.post('/api/auth/login', login);
+app.post('/api/auth/logout', logout);
+app.get('/api/config', authenticate, async c => c.json(await publicConfig(c)));
+app.post('/api/config', authenticate, c => { requireAccess(c, 'admin'); return saveConfig(c); });
+
+app.route('/api/shared', publicShares);
+app.use('/api/emails/*', authenticate);
+app.route('/api/emails', privateShares);
+app.route('/api/emails', mail);
+app.use('/api/v2/*', authenticate);
+app.route('/api/v2', v2);
+app.use('/api/webhook/*', authenticate);
+app.route('/api/webhook', webhooks);
+app.use('/api/api-keys/*', authenticate);
+app.route('/api/api-keys', keys);
+app.get('/api/me', authenticate, () => fail(403, 'Permission denied'));
+
+function fetch(request: Request, env: Env, ctx: ExecutionContext) {
+  if (pathBlocked(request)) return new Response(null, { status: 404 });
+  if (/^\/api(?:\/|$)/.test(new URL(request.url).pathname)) return app.fetch(request, env, ctx);
+  return env.ASSETS?.fetch(request) ?? new Response(null, { status: 404 });
+}
+
+function scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+  return cleanup(env, ctx);
+}
+
+export default { fetch, email: receive, scheduled } satisfies ExportedHandler<Env>;

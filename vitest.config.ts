@@ -1,0 +1,17 @@
+import { cloudflareTest, readD1Migrations } from '@cloudflare/vitest-plugin';
+import { defineConfig } from 'vitest/config';
+
+export default defineConfig({
+  plugins: [cloudflareTest(async () => ({
+    wrangler: { configPath: './wrangler.example.jsonc' },
+    miniflare: {
+      bindings: {
+        TEST_MIGRATIONS: await readD1Migrations('./migrations'),
+        AUTH_SECRET: 'fixture-moe-salt',
+        SESSION_SECRET: 'fixture-session-secret-for-integration-tests',
+        REALTIME_MODE: 'do',
+      },
+    },
+  }))],
+  test: { include: ['test/**/*.test.ts'], testTimeout: 15_000 },
+});

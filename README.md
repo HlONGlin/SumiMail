@@ -1,0 +1,47 @@
+# SumiMail 墨邮
+
+Phase 1 单体 Cloudflare Worker 提供 HTTP API、Email Routing 收信、Cron 清理及可选的 InboxHub 实时推送。
+
+## 本地验证
+
+```powershell
+npm ci
+npm run check
+npm test
+npm run build:dry
+npx wrangler d1 migrations apply DB --local --config wrangler.example.jsonc
+npm run dev
+```
+
+本地登录需在 .dev.vars 中设置 AUTH_SECRET 和 SESSION_SECRET，并在本地 D1 导入测试账号。AUTH_SECRET 必须与旧 MoeMail 计算密码哈希时的原值相同。SESSION_SECRET 使用独立随机值，至少 32 个字符。旧账号通过 POST /api/auth/login 提交用户名和密码，重新登录即可获取 SumiMail 会话。启用 Turnstile 后，登录请求还需提供 turnstileToken。
+
+## D1 迁移
+
+- 空库按顺序应用 `0000_base_moemail_schema.sql` 和 `0001_sumimail_compat.sql`。
+- 已有 MoeMail 库使用迁移 `0001_sumimail_compat.sql`。切换前在数据库副本上核对旧迁移已到 Drizzle 0018，然后在生产 D1 绑定上设置 `migrations_pattern: "migrations/0001_sumimail_compat.sql"`，由 Wrangler 发现并记录增量迁移。SQLite 的 ADD COLUMN 需要由迁移记录保证只执行一次。
+- 墨邮继续读取原 D1 表和 KV 配置。API Key 的 expiry 使用旧库 Unix 秒，邮箱、邮件和分享使用旧库毫秒。新 Key 延续 mk_ 前缀，数据库仅保存带 sha256: 标记的摘要。
+
+## HTTP API
+
+| 操作 | 请求 | 响应 |
+| --- | --- | --- |
+| 建箱 | POST /api/emails/generate，提交 {name, expiryTime, domain} | {id, email} |
+| 邮箱与邮件 | GET /api/emails、/api/emails/:id、/api/emails/:id/meta、/api/emails/:id/:messageId | 保留旧游标与字段格式。邮箱列表可用 limit=1–300 |
+| 分享 | POST 或 GET /api/emails/:id/share，DELETE /api/emails/:id/share/:shareId，GET /api/shared/:token | 创建返回 201 和分享记录。支持单邮件分享及旧公开分享的列表和详情路由 |
+| 新增、轮换、吊销密钥 | POST /api/api-keys、/api/api-keys/:id/rotate、/api/api-keys/:id/revoke | 登录会话管理密钥。首次创建和轮换时返回明文 Key |
+| 聚合收件 | GET /api/v2/feed，支持 domain、emailId、unread、cursor、limit | {messages, nextCursor, total} |
+| 变更已读状态 | PATCH /api/v2/emails/:emailId/messages/:messageId/read，提交 {isRead} | {success} |
+| 取码 | GET /api/v2/otp/:emailId 或 /api/v2/emails/:emailId/wait?timeout=25&after=0 | {otp, verifyLink, from, receivedAt}。时间为 Unix 毫秒，无匹配时字段为 null |
+| 批量建箱 | POST /api/v2/emails/batch，提交 {emails: [{name, expiryTime, domain}]} | {emails: [{id, email}]}。每次 1–50 项并原子执行 |
+| 批量删除 | POST /api/v2/emails/batch-delete，提交 {ids, forcePermanent?} | {deletedIds, protectedIds}。设为 forcePermanent: true 才能通过批量接口删除永久箱 |
+| 实时通知 | GET /api/v2/ws，发起 WebSocket 升级 | 事件含 emailId、messageId、receivedAt、hasOtp。客户端以取码接口读取正文数据 |
+| 安全统计 | GET /api/v2/security/stats | 皇帝会话查看当前 Worker isolate 的扫描与限流计数 |
+
+Webhook 沿用 /api/webhook 和 /api/webhook/test 的请求结构及 new_message 通知格式。回调限用公共 HTTPS 域名，禁止重定向。
+
+## 运行边界
+
+- REALTIME_MODE=etag 使用带 30 秒有效期的 ETag，版本一致时在认证缓存命中后直接返回 304。KV 跨地点传播期间，客户端可能在签发窗口内读到旧版本。切换收信入口时，同步切换 Email Routing，让每次新写入都能发布版本。
+- REALTIME_MODE=do 启用 InboxHub 的 WebSocket Hibernation 和最长 25 秒等待。etag 模式最多短等 750 毫秒后再查一次 D1，WebSocket 端点返回 503。
+- API Key 轮换立即更新 D1，主动清理当前地点缓存和实时连接，跨地点认证缓存最长 30 秒。会话令牌有效期八小时，轮换 SESSION_SECRET 会使旧会话失效。Webhook 投递为一次尽力发送，单次 5 秒超时。
+- 限流和安全统计以 Worker isolate 为单位。收信限制为 4 MiB，正文和 HTML 各保存前 120,000 字符。Cron 每 15 分钟清理最多 100 个过期邮箱。验收应使用真实流量和 Cloudflare 日志核对 CPU 目标与配额。
