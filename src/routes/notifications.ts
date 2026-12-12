@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono } from 'hono/tiny';
 import { fail, jsonObject } from '../http';
 import { requireAccess } from '../services/auth';
 import { notificationSettings, sendTelegram, validTelegramChat, validTelegramToken } from '../services/notifications';

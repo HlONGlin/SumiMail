@@ -2,6 +2,7 @@ import { decodeBase64, encodeBase64, token } from '../crypto';
 import { fail } from '../http';
 import type { Ctx, EmailRow, Env, SqlValue } from '../types';
 import { EXPIRIES, publicConfig } from './config';
+import { invalidateOtp } from './otp-cache';
 import { inboxHub } from './inbox-hub';
 import { userVersion, boxVersion, publishVersion } from './versions';
 
@@ -107,7 +108,10 @@ export async function deleteMailboxes(c: Ctx, ids: string[], permanent: boolean)
   if (deletedIds.length) {
     const hub = inboxHub(c.env, userId);
     if (hub) c.executionCtx.waitUntil(hub.forget(deletedIds).catch(() => console.error('Inbox hub cleanup failed')));
-    await publishVersion(c.env, [userVersion(userId), ...deletedIds.map(boxVersion)]);
+    await Promise.all([
+      publishVersion(c.env, [userVersion(userId), ...deletedIds.map(boxVersion)]),
+      ...deletedIds.map(id => invalidateOtp(c.env, id)),
+    ]);
   }
   return { deletedIds, protectedIds: protectedRows.results.map(row => row.id) };
 }

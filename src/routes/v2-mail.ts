@@ -1,4 +1,6 @@
-import { Hono } from 'hono';
+import { sha256Hex } from '../crypto';
+import { cachedOtp } from '../services/otp-cache';
+import { Hono } from 'hono/tiny';
 import { boundedInteger, fail, jsonObject } from '../http';
 import { requireAccess } from '../services/auth';
 import { boxVersion, conditional, publishVersion, userVersion } from '../services/versions';
@@ -120,8 +122,22 @@ async function latestOtp(env: Env, id: string, after = 0): Promise<OtpSummary> {
 }
 
 v2.get('/otp/:emailId', async c => {
-  const box = await ownedBox(c.env, c.get('principal').userId, c.req.param('emailId'), 403, true);
-  return c.json(await latestOtp(c.env, box.id));
+  const id = c.req.param('emailId');
+  const owner = c.get('principal').userId;
+  const after = boundedInteger(c.req.query('after'), 0, 0, Number.MAX_SAFE_INTEGER);
+  let result = await cachedOtp(c.env, id, owner, after);
+  if (!result) {
+    await ownedBox(c.env, owner, id, 403, true);
+    result = await latestOtp(c.env, id, after);
+  }
+  const body = JSON.stringify(result);
+  const tag = '"' + await sha256Hex(body) + '"';
+  c.header('ETag', tag);
+  c.header('Cache-Control', 'private, no-cache');
+  c.header('Vary', 'Cookie, X-API-Key');
+  const incoming = c.req.header('If-None-Match');
+  if (incoming && incoming.length <= 4096 && incoming.split(',').some(value => value.trim().replace(/^W\//, '') === tag)) return c.body(null, 304);
+  return c.body(body, 200, { 'Content-Type': 'application/json' });
 });
 
 v2.post('/emails/batch', async c => {
@@ -156,7 +172,10 @@ v2.get('/emails/:emailId/wait', async c => {
   const principal = c.get('principal');
   const after = boundedInteger(c.req.query('after'), 0, 0, Number.MAX_SAFE_INTEGER);
   const requested = boundedInteger(c.req.query('timeout'), 25, 0, 25) * 1000;
-  const box = await ownedBox(c.env, principal.userId, c.req.param('emailId'), 403, true);
+  const id = c.req.param('emailId');
+  const hit = await cachedOtp(c.env, id, principal.userId, after);
+  if (hit) return c.json(hit);
+  const box = await ownedBox(c.env, principal.userId, id, 403, true);
   const checkedAt = Date.now();
   let result = await latestOtp(c.env, box.id, after);
   const timeout = Math.min(requested, box.expires_at - Date.now(), principal.expiresAt - Date.now());

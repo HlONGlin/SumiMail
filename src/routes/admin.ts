@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono } from 'hono/tiny';
 import { token } from '../crypto';
 import { boundedInteger, fail, jsonObject } from '../http';
 import { securityStats } from '../security';

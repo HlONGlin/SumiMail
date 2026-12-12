@@ -1,15 +1,11 @@
 import type { FeedMessage } from './api';
-
-const key = 'sumimail-desktop-notifications';
-export function desktopEnabled() {
-  try { return localStorage.getItem(key) === 'true'; } catch { return false; }
-}
+import { desktopEnabled, desktopKey } from './desktop-preference';
 
 export async function setDesktopEnabled(enabled: boolean) {
   if (enabled && (!('Notification' in window) || await Notification.requestPermission() !== 'granted')) {
     throw new Error('浏览器未授予桌面通知权限。');
   }
-  localStorage.setItem(key, String(enabled));
+  localStorage.setItem(desktopKey, String(enabled));
 }
 
 export function notifyNewMail(messages: FeedMessage[]) {

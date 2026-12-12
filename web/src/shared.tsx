@@ -28,7 +28,7 @@ export function Shared({ token, messageLink, theme, toggleTheme }: {
           return;
         }
       }
-      const { message: shared } = await api<{ message: MailDetail }>('/shared/message/' + segment(token), 'GET', undefined, request.signal);
+      const { message: shared } = await api<{ message: MailDetail }>('/shared/message/' + segment(token) + '?view=reader', 'GET', undefined, request.signal);
       setMessage(shared);
     }
     void load().catch(failure => { if (!request.signal.aborted) setIssue(errorText(failure)); });
@@ -39,7 +39,7 @@ export function Shared({ token, messageLink, theme, toggleTheme }: {
     if (!id) return;
     const request = new AbortController();
     setMessage(undefined); setIssue('');
-    void api<{ message: MailDetail }>(base + '/messages/' + segment(id), 'GET', undefined, request.signal).then(result => {
+    void api<{ message: MailDetail }>(base + '/messages/' + segment(id) + '?view=reader', 'GET', undefined, request.signal).then(result => {
       if (!request.signal.aborted) setMessage(result.message);
     }).catch(failure => { if (!request.signal.aborted) setIssue(errorText(failure)); });
     return () => request.abort();

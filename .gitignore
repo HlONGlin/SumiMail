@@ -6,3 +6,4 @@ dist/
 wrangler.jsonc
 coverage/
 /public/
+__pycache__/

@@ -1,11 +1,10 @@
 import { sign } from '../crypto';
-import type { Ctx, Env, OtpSummary } from '../types';
+import type { Ctx, Env } from '../types';
 
 const validators = 30_000;
 
 export function boxVersion(id: string) { return 'ver:box:' + id; }
 export function userVersion(id: string) { return 'ver:user:' + id; }
-export function boxOtp(id: string) { return 'otp:box:' + id; }
 
 export async function publishVersion(env: Env, keys: string[]) {
   const version = crypto.randomUUID();
@@ -24,10 +23,6 @@ export async function publishVersion(env: Env, keys: string[]) {
       }
     }
   }));
-}
-
-export function publishOtp(env: Env, id: string, summary: OtpSummary) {
-  return env.SITE_CONFIG.put(boxOtp(id), JSON.stringify(summary), { expirationTtl: 300 });
 }
 
 export async function conditional(c: Ctx, key: string) {

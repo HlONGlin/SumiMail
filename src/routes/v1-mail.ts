@@ -1,5 +1,7 @@
-import { Hono } from 'hono';
+import { Hono } from 'hono/tiny';
 import { boundedInteger, fail, jsonObject } from '../http';
+import { invalidateOtp } from '../services/otp-cache';
+import { extractOtp } from '../services/otp';
 import { requireAccess } from '../services/auth';
 import { boxVersion, conditional, publishVersion, userVersion } from '../services/versions';
 import { createMailboxes, deleteMailboxes, EMAIL_COLUMNS, FEED_COLUMNS, MESSAGE_BODY, ownedBox, page, pageFilter, RECEIVED, serializeEmail } from '../services/mailboxes';
@@ -15,6 +17,22 @@ export interface MessageRow {
   sent_at: number;
   received_at: number;
   type: string | null;
+}
+
+export const READER_COLUMNS = ', attachments_json, otp_code, verify_link';
+export interface ReaderFields {
+  attachments_json?: string | null;
+  otp_code?: string | null;
+  verify_link?: string | null;
+}
+
+export function readerMessage<T extends MessageRow & ReaderFields>(row: T) {
+  const { attachments_json, otp_code, verify_link, ...message } = row;
+  const extracted = otp_code == null || verify_link == null
+    ? extractOtp({ from: row.from_address, subject: row.subject, text: row.content, html: row.html ?? undefined })
+    : null;
+  return { ...message, attachments: attachments_json ? JSON.parse(attachments_json) : [],
+    otp: otp_code ?? extracted?.otp ?? null, verifyLink: verify_link ?? extracted?.verifyLink ?? null };
 }
 
 export async function messagePage(env: Env, emailId: string, cursor: string | undefined, sent: boolean, summary = false) {
@@ -123,13 +141,10 @@ mail.get('/:id/:messageId', async c => {
   const { id, messageId } = c.req.param();
   await ownedBox(c.env, c.get('principal').userId, id);
   const details = c.req.query('view') === 'reader';
-  const message = await c.env.DB.prepare('SELECT ' + MESSAGE_BODY + ', type' + (details ? ', attachments_json' : '') + ' FROM message WHERE emailId = ? AND id = ?')
-    .bind(id, messageId).first<MessageRow & { attachments_json?: string | null }>();
+  const message = await c.env.DB.prepare('SELECT ' + MESSAGE_BODY + ', type' + (details ? READER_COLUMNS : '') + ' FROM message WHERE emailId = ? AND id = ?')
+    .bind(id, messageId).first<MessageRow & ReaderFields>();
   if (!message) fail(404, 'Message not found');
-  if (details) {
-    const { attachments_json, ...body } = message;
-    return c.json({ message: { ...body, attachments: attachments_json ? JSON.parse(attachments_json) : [] } });
-  }
+  if (details) return c.json({ message: readerMessage(message) });
   return c.json({ message: { ...message, sent_at: message.received_at } });
 });
 
@@ -140,7 +155,7 @@ mail.delete('/:id/:messageId', async c => {
   const result = await c.env.DB.prepare('DELETE FROM message WHERE emailId = ? AND id = ? AND EXISTS (SELECT 1 FROM email WHERE id = ? AND userId = ?)')
     .bind(id, messageId, id, userId).run();
   if (!result.meta.changes) fail(404, 'Message not found');
-  await publishVersion(c.env, [boxVersion(id), userVersion(userId)]);
+  await Promise.all([publishVersion(c.env, [boxVersion(id), userVersion(userId)]), invalidateOtp(c.env, id)]);
   return c.json({ success: true });
 });
 

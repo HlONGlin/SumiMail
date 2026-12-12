@@ -1,11 +1,13 @@
 import { render } from 'preact';
 import { useCallback, useEffect, useState } from 'preact/hooks';
 import { api, errorText, type Session } from './api';
-import { Login } from './login';
-import { Shared } from './shared';
+import { lazyPanel } from './lazy';
 import { Brand, ThemeButton } from './ui';
-import { Workspace } from './workspace';
 import './styles.css';
+
+const Login = lazyPanel(() => import('./login').then(module => module.Login));
+const Shared = lazyPanel(() => import('./shared').then(module => module.Shared));
+const Workspace = lazyPanel(() => import('./workspace').then(module => module.Workspace));
 
 function App() {
   const [theme, setTheme] = useState(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');

@@ -1,9 +1,9 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { extractOtp } from '../../src/services/otp';
+import { useState } from 'preact/hooks';
 import type { FeedMessage, MailDetail } from './api';
-import { mailFrame, safeMailHtml } from './mail-html';
+import { lazyPanel } from './lazy';
 import { Copy, formatTime, fullDate } from './ui';
 
+const HtmlBody = lazyPanel(() => import('./html-body').then(module => module.HtmlBody));
 type View = 'plain' | 'html' | 'json';
 const modes: { id: View; label: string }[] = [
   { id: 'plain', label: '纯净提炼' }, { id: 'html', label: 'HTML 安全沙箱' }, { id: 'json', label: 'v2 JSON' },
@@ -23,28 +23,10 @@ export function OtpPlaque({ otp, verifyLink }: { otp: string | null; verifyLink:
 }
 
 export function Reader({ message, summary }: { message: MailDetail; summary?: FeedMessage }) {
-  const [paper, setPaper] = useState(false);
-  const [expanded, setExpanded] = useState(false);
-  const [height, setHeight] = useState(320);
-  const measure = useRef<HTMLDivElement>(null);
   const [mode, setMode] = useState<View>('plain');
-  const extracted = useMemo(() => extractOtp({
-    from: message.from_address, subject: message.subject, text: message.content, html: message.html ?? undefined,
-  }), [message]);
-  const otp = summary?.otp ?? extracted.otp;
-  const verifyLink = summary?.verifyLink ?? extracted.verifyLink;
-  const safe = useMemo(() => message.html ? safeMailHtml(message.html) : null, [message]);
-  const frame = useMemo(() => mode === 'html' && safe ? mailFrame(safe.innerHTML, paper) : '', [mode, safe, paper]);
-  const plain = message.content.trim() || safe?.textContent || '此邮件没有正文。';
-  useLayoutEffect(() => {
-    const element = measure.current;
-    if (!expanded || !frame || !element || !safe) return;
-    element.replaceChildren(...Array.from(safe.childNodes, node => node.cloneNode(true)));
-    const update = () => setHeight(element.offsetHeight + 3);
-    const observer = new ResizeObserver(update);
-    observer.observe(element); update();
-    return () => observer.disconnect();
-  }, [expanded, frame, safe]);
+  const otp = summary?.otp ?? message.otp;
+  const verifyLink = summary?.verifyLink ?? message.verifyLink;
+  const text = message.content.trim();
   return <article class="letter">
     <header class="letter-head">
       <time dateTime={new Date(message.received_at).toISOString()}>{formatTime(message.received_at, fullDate)}</time>
@@ -56,10 +38,9 @@ export function Reader({ message, summary }: { message: MailDetail; summary?: Fe
       {modes.map(item => <button key={item.id} type="button" aria-pressed={mode === item.id} onClick={() => setMode(item.id)}>{item.label}</button>)}
     </div>
     {!!message.attachments?.length && <ul class="attachment-list" aria-label="附件">{message.attachments.map((file, index) => <li key={index}>⌑ {file.filename || '未命名附件'} · {file.mimeType} · {file.size} B</li>)}</ul>}
-    {mode === 'html' && frame && <div class="inline"><button type="button" aria-pressed={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '收起高度' : '展开完整高度'}</button><button type="button" aria-pressed={paper} onClick={() => setPaper(!paper)}>切换纸色底</button></div>}
-    {mode === 'plain' && <div class="letter-body">{plain}</div>}
-    {mode === 'html' && (frame ? <div class="frame-wrap">{expanded && safe && <div ref={measure} class="frame-measure" aria-hidden="true"/>}
-      <iframe class="mail-frame" style={expanded ? { height } : undefined} title="HTML 邮件正文" sandbox="" srcdoc={frame}/></div> : <p class="letter-body">此邮件没有 HTML 正文。</p>)}
+    {mode === 'plain' && (text || !message.html) && <div class="letter-body">{text || '此邮件没有正文。'}</div>}
+    {mode === 'html' && !message.html && <p class="letter-body">此邮件没有 HTML 正文。</p>}
+    {message.html && (mode === 'html' || (mode === 'plain' && !text)) && <HtmlBody html={message.html} plain={mode === 'plain'}/>}
     {mode === 'json' && <pre class="letter-body json">{JSON.stringify({ ...summary, otp, verifyLink, message }, null, 2)}</pre>}
   </article>;
 }

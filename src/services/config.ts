@@ -4,7 +4,11 @@ import type { Ctx, Env, Role } from '../types';
 
 export const EXPIRIES = [0, 3_600_000, 86_400_000, 604_800_000];
 export const assignableRoles = ['civilian', 'knight', 'duke'] as const;
-const configKey = 'site-config';
+const configKey = 'site-config-aggregate-v1';
+const aggregateKey = 'SUMIMAIL_CONFIG_V1';
+const legacyKeys = ['DEFAULT_ROLE', 'ADMIN_CONTACT', 'MAX_EMAILS', 'TURNSTILE_ENABLED', 'TURNSTILE_SITE_KEY',
+  'DEFAULT_EXPIRY', 'ALLOW_GITHUB_SIGNUP', 'ALLOW_PASSWORD_SIGNUP', 'SITE_NOTICE'] as const;
+type ConfigValues = Partial<Record<typeof legacyKeys[number], string | null>>;
 const domainPattern = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
 interface PublicConfig {
@@ -23,15 +27,27 @@ export async function githubSignupAllowed(env: Env) {
   return (await env.SITE_CONFIG.get('ALLOW_GITHUB_SIGNUP') ?? env.ALLOW_GITHUB_SIGNUP) === 'true';
 }
 
+async function configValues(kv: KVNamespace) {
+  const aggregate = await kv.get<ConfigValues>(aggregateKey, { type: 'json', cacheTtl: CACHE_SECONDS }).catch(() => null);
+  if (aggregate && typeof aggregate === 'object' && !Array.isArray(aggregate)) return { values: aggregate, cold: false };
+  const rows = await Promise.all(legacyKeys.map(async key => [key, await kv.get(key)] as const));
+  return { values: Object.fromEntries(rows) as ConfigValues, cold: true };
+}
+
 export async function publicConfig(c: Ctx): Promise<PublicConfig> {
   const origin = new URL(c.req.url).origin;
-  const cached = await cacheGet<PublicConfig>(origin, configKey);
+  const key = configKey + (c.env.ALLOW_GITHUB_SIGNUP === 'true' ? '/signup' : '');
+  const cached = await cacheGet<PublicConfig>(origin, key);
   if (cached) return cached;
   const validUntil = Date.now() + CACHE_SECONDS * 1000;
-  const [role, domains, contact, maxEmails, enabled, siteKey, expiry, github, password, notice] = await Promise.all([
-    'DEFAULT_ROLE', 'EMAIL_DOMAINS', 'ADMIN_CONTACT', 'MAX_EMAILS', 'TURNSTILE_ENABLED', 'TURNSTILE_SITE_KEY',
-    'DEFAULT_EXPIRY', 'ALLOW_GITHUB_SIGNUP', 'ALLOW_PASSWORD_SIGNUP', 'SITE_NOTICE',
-  ].map(key => c.env.SITE_CONFIG.get(key)));
+  const kv = c.env.SITE_CONFIG;
+  const [{ values, cold }, domains] = await Promise.all([configValues(kv), kv.get('EMAIL_DOMAINS', { cacheTtl: CACHE_SECONDS })]);
+  if (cold) c.executionCtx.waitUntil((async () => {
+    if (await kv.get(aggregateKey) === null) await kv.put(aggregateKey, JSON.stringify(values));
+  })().catch(() => {}));
+  const { DEFAULT_ROLE: role, ADMIN_CONTACT: contact, MAX_EMAILS: maxEmails, TURNSTILE_ENABLED: enabled,
+    TURNSTILE_SITE_KEY: siteKey, DEFAULT_EXPIRY: expiry, ALLOW_GITHUB_SIGNUP: github,
+    ALLOW_PASSWORD_SIGNUP: password, SITE_NOTICE: notice } = values;
   const config: PublicConfig = {
     defaultRole: assignableRoles.find(item => item === role) ?? 'civilian',
     emailDomains: domains || 'moemail.app',
@@ -43,7 +59,7 @@ export async function publicConfig(c: Ctx): Promise<PublicConfig> {
     maxEmails: maxEmails || '30',
     turnstile: { enabled: enabled === 'true', siteKey: siteKey ?? '' },
   };
-  c.executionCtx.waitUntil(cachePut(origin, configKey, config, validUntil));
+  c.executionCtx.waitUntil(cachePut(origin, key, config, validUntil));
   return config;
 }
 
@@ -89,13 +105,20 @@ export async function saveConfig(c: Ctx) {
     if (!clearSecret && typeof secretKey === 'string' && secretKey) values.push(['TURNSTILE_SECRET_KEY', secretKey]);
     values.push(['TURNSTILE_SITE_KEY', siteKey], ['TURNSTILE_ENABLED', String(enabled)]);
   }
+  const kv = c.env.SITE_CONFIG;
+  const saved = (await configValues(kv)).values;
+  for (const [key, value] of values) {
+    if (legacyKeys.includes(key as typeof legacyKeys[number])) saved[key as typeof legacyKeys[number]] = value;
+  }
   try {
     await Promise.all([
       ...values.map(([key, value]) => c.env.SITE_CONFIG.put(key, value)),
       ...(clearSecret ? [c.env.SITE_CONFIG.delete('TURNSTILE_SECRET_KEY')] : []),
     ]);
+    await kv.put(aggregateKey, JSON.stringify(Object.fromEntries(legacyKeys.map(key => [key, saved[key] ?? null]))));
   } finally {
-    await cacheDelete(new URL(c.req.url).origin, configKey);
+    const origin = new URL(c.req.url).origin;
+    await Promise.all([cacheDelete(origin, configKey), cacheDelete(origin, configKey + '/signup')]);
   }
   return c.json({ success: true });
 }

@@ -66,7 +66,55 @@ Webhook 沿用 /api/webhook 和 /api/webhook/test 的请求结构及 new_message
 
 `.github/workflows/deploy.yml` 对 `v*` 标签和手动触发执行检查、测试和资源构建。配置 `CLOUDFLARE_API_TOKEN` 与 `CLOUDFLARE_ACCOUNT_ID` 两个 Actions Secrets 后，工作流使用生产配置应用增量迁移并发布。
 
+## Python 客户端
+
+客户端使用 Python 3.8+ 标准库，向标准输出写 JSON。默认站点为 `https://115611.xyz`。密钥读取 `SUMIMAIL_API_KEY`，兼容 `MOEMAIL_API_KEY`。本地验证可从管理中心创建测试密钥后在 PowerShell 运行以下命令。
+
+```powershell
+$env:SUMIMAIL_URL = 'http://127.0.0.1:8787'
+python clients/sumimail.py create --domain '<已启用域名>' --expiry 1h
+python clients/sumimail.py batch 10 --domain '<已启用域名>' --prefix demo
+python clients/sumimail.py wait '<邮箱 ID>' --timeout 60 --after 0
+python clients/sumimail.py otp '<邮箱 ID>'
+python clients/sumimail.py feed
+python clients/sumimail.py list
+python clients/sumimail.py delete '<邮箱 ID>'
+python -m unittest discover -s test -p 'test_sumimail_client.py'
+```
+
+在触发验证码邮件前记录 Unix 毫秒值并传给 `--after`，即可只取新验证码。`wait` 优先长请求，在 ETag 模式或长等待暂不可用时回退短查询。超时退出码为 4。`delete` 默认保护永久箱，报告受保护的 ID 并退出 3。显式添加 `--force-permanent` 才会删除永久箱。API 或网络失败写入标准错误，退出码为 1。
+
+## 生产切换与回滚
+
+1. 保存 MoeMail 的部署版本、站点域名绑定和 Email Routing Catch-all 当前目标。确认生产配置的 D1、KV、Worker 名称和 `AUTH_GITHUB_ID` 均对应原站点。导出 D1 到安全位置，在副本上验证迁移与 GitHub 旧账号继承。备份可能包含邮件和旧明文密钥，按生产数据保管。
+
+   ```powershell
+   npx wrangler d1 export DB --remote --config wrangler.production.jsonc --output moemail-pre-cutover.sql
+   npx wrangler d1 migrations list DB --remote --config wrangler.production.jsonc
+   npx wrangler d1 execute DB --remote --config wrangler.production.jsonc --command "PRAGMA table_info(message); PRAGMA table_info(email); PRAGMA table_info(user); SELECT name FROM sqlite_master WHERE type='table' AND name='user_notification';"
+   ```
+
+2. 将迁移状态与表结构逐项核对。`0001` 增加 OTP、验证链接、已读列和查询索引。`0002` 增加邮箱备注、附件元数据、用户会话版本及通知设置。若迁移记录与列状态不符，先在副本查明原因。应用生产配置中尚未执行的增量迁移，再配置密钥。`AUTH_SECRET` 沿用 MoeMail 原值。`SESSION_SECRET` 使用至少 32 个字符的独立随机值。GitHub 保留原 OAuth App 与 `/api/auth/callback/github` 回调。
+
+   ```powershell
+   npm run build
+   npx wrangler d1 migrations apply DB --remote --config wrangler.production.jsonc
+   npx wrangler d1 migrations list DB --remote --config wrangler.production.jsonc
+   npx wrangler secret put AUTH_SECRET --config wrangler.production.jsonc
+   npx wrangler secret put SESSION_SECRET --config wrangler.production.jsonc
+   npx wrangler secret put AUTH_GITHUB_SECRET --config wrangler.production.jsonc
+   npx wrangler deploy --config wrangler.production.jsonc
+   ```
+
+3. 在 Cloudflare 收件域名下打开 **Email Routing → Routing rules → Catch-all address**，将操作设为 **Send to a Worker** 并选择 `sumimail`。仅切换本次确认的收件域名，`975000.xyz` 保持现状。用旧 GitHub 账号核对权限和历史箱，向临时箱发送测试信并确认 OTP、分享和 API。验收后在 **设置与管理中心 → API 密钥** 轮换名为 `sad` 的旧密钥，将新值更新到调用方，再验证旧值返回 401。若旧 Worker 只识别明文密钥，提前备妥回滚时可用的独立密钥。
+
+4. 若需回滚，先恢复 Catch-all 原目标，再恢复原站点路由或 MoeMail 部署。同一 Worker 内的版本可用 `npx wrangler rollback <原版本ID> --config wrangler.production.jsonc`。保留 D1 增量结构和切换后的写入。若发生数据损坏，将切换前的备份恢复到独立数据库，核对切换后的新增邮件及写入后再决定是否切换绑定。用预留的有效密钥复查旧站点。
+
 ## 运行边界
+
+- `npm run build` 对示例和生产配置分别执行 Wrangler 干跑，输出到 `dist/example` 和 `dist/production`。
+- 站点配置冷读取使用 `SUMIMAIL_CONFIG_V1` 和独立的 `EMAIL_DOMAINS`，热读取经 5 秒 isolate 缓存和 30 秒边缘缓存。直接在 KV 控制台修改域名后，缓存到期才会重读，跨地区仍遵循 KV 的传播时间。其他聚合字段通过管理中心更新，并同步写旧键。
+- OTP 缓存命中时跳过邮箱和邮件查询，API Key 鉴权缓存也命中时整个请求为 0 次 D1。普通会话以及冷 API Key 仍执行独立的鉴权检查。OTP 条目与邮箱所有者、有效期和删除版本绑定，读取走 KV 的最终一致性。
 
 - REALTIME_MODE=etag 使用带 30 秒有效期的 ETag，版本一致时在认证缓存命中后直接返回 304。KV 跨地点传播期间，客户端可能在签发窗口内读到旧版本。切换收信入口时，同步切换 Email Routing，让每次新写入都能发布版本。
 - REALTIME_MODE=do 启用 InboxHub 的 WebSocket Hibernation 和最长 25 秒等待。etag 模式最多短等 750 毫秒后再查一次 D1，WebSocket 端点返回 503。

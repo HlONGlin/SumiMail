@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api, errorText, segment, type SecurityStats, type SiteConfig } from './api';
-import { ExpiryOptions } from './mailboxes';
+import { ExpiryOptions } from './box-fields';
 
 const roles = ['civilian', 'knight', 'duke'];
 function RoleOptions() { return <>{roles.map(role => <option key={role}>{role}</option>)}</>; }

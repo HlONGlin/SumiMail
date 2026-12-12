@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono } from 'hono/tiny';
 import { fail, jsonObject } from '../http';
 import { requireAccess } from '../services/auth';
 import { deliverWebhook, webhookUrl } from '../services/webhook';

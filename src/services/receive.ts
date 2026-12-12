@@ -3,7 +3,8 @@ import type { EmailRow, Env, OtpSummary } from '../types';
 import { inboxHub } from './inbox-hub';
 import { EMAIL_COLUMNS, PERMANENT } from './mailboxes';
 import { extractOtp } from './otp';
-import { boxVersion, publishOtp, publishVersion, userVersion } from './versions';
+import { invalidateOtp, otpRevision, publishOtp } from './otp-cache';
+import { boxVersion, publishVersion, userVersion } from './versions';
 import { notify } from './notifications';
 import type { WebhookMessage } from './webhook';
 
@@ -29,6 +30,7 @@ export async function receive(message: ForwardableEmailMessage, env: Env, ctx: E
     filename, mimeType, size: typeof content === 'string' ? new TextEncoder().encode(content).length : content.byteLength,
   }));
   const hasOtp = !!(summary.otp || summary.verifyLink);
+  const revision = hasOtp ? await otpRevision(env, box.id).catch(() => undefined) : undefined;
   const messageId = crypto.randomUUID();
   const result = await env.DB.prepare(`INSERT INTO message (id, emailId, from_address, to_address, subject, content, html, type, received_at, sent_at, otp_code, verify_link, attachments_json)
     SELECT ?, id, ?, ?, ?, ?, ?, 'received', ?, ?, ?, ?, ? FROM email WHERE id = ? AND expires_at > ?`)
@@ -37,7 +39,7 @@ export async function receive(message: ForwardableEmailMessage, env: Env, ctx: E
   const keys = [boxVersion(box.id)];
   if (box.userId) keys.push(userVersion(box.userId));
   const tasks: Promise<unknown>[] = [publishVersion(env, keys)];
-  if (hasOtp) tasks.push(publishOtp(env, box.id, summary));
+  if (revision !== undefined) tasks.push(publishOtp(env, box, summary, revision));
   if (box.userId) {
     const hub = inboxHub(env, box.userId);
     if (hub) tasks.push(hub.announce({ emailId: box.id, messageId, receivedAt, hasOtp }));
@@ -66,6 +68,7 @@ async function cleanupBatch(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>, 
   ) RETURNING id, userId`).bind(now, PERMANENT).all<{ id: string; userId: string | null }>();
   if (!result.results.length) return 0;
   const owners = new Map<string, string[]>();
+  const invalidations = result.results.map(({ id }) => invalidateOtp(env, id));
   for (const { id, userId } of result.results) {
     if (userId) {
       const ids = owners.get(userId) ?? [];
@@ -74,9 +77,9 @@ async function cleanupBatch(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>, 
     }
   }
   // The signed validator already expired at each box's expiry time.
-  ctx.waitUntil(background([...owners].flatMap(([userId, ids]) => {
+  ctx.waitUntil(background([...invalidations, ...[...owners].flatMap(([userId, ids]) => {
     const hub = inboxHub(env, userId);
     return hub ? [hub.forget(ids)] : [];
-  })));
+  })]));
   return result.results.length;
 }

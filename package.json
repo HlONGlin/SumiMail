@@ -12,7 +12,7 @@
     "seed:local": "node scripts/seed-local.mjs",
     "build": "npm run build:web && npm run build:dry",
     "build:web": "vite build",
-    "build:dry": "wrangler deploy --dry-run --config wrangler.example.jsonc --outdir dist"
+    "build:dry": "wrangler deploy --dry-run --config wrangler.example.jsonc --outdir dist/example && wrangler deploy --dry-run --config wrangler.production.jsonc --outdir dist/production"
   },
   "dependencies": {
     "hono": "4.13.26",

@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono } from 'hono/tiny';
 import { sha256Hex, token } from '../crypto';
 import { fail, jsonObject } from '../http';
 import { apiCacheKey, requireAccess } from '../services/auth';

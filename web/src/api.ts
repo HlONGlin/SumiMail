@@ -21,6 +21,7 @@ export interface MailSummary {
   received_at: number | string; sent_at: number | string;
 }
 export interface MailDetail extends MailSummary {
+  otp: string | null; verifyLink: string | null;
   content: string; html: string | null; attachments?: { filename: string | null; mimeType: string; size: number }[];
 }
 export interface Feed { messages: FeedMessage[]; nextCursor: string | null; total: number }

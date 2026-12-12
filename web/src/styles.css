@@ -167,6 +167,8 @@ button.otp-chip:hover:not(:disabled) { background: var(--accent); color: var(--a
 .segments button { background: transparent; border-color: transparent; color: var(--muted); }
 .segments button[aria-pressed='true'] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-line); }
 .letter-body, .mail-frame { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); width: 100%; margin: 0; }
+.letter-body, .frame-wrap { max-width: 64ch; }
+.load-panel { position: fixed; z-index: 5; inset: 12px 12px auto auto; padding: 9px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
 .letter-body { padding: 16px; min-height: 110px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75; }
 .letter-body.json { font: 12px/1.65 var(--mono); }
 .mail-frame { height: clamp(260px, 48vh, 600px); }

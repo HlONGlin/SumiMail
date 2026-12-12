@@ -1,10 +1,10 @@
-import { Hono } from 'hono';
+import { Hono } from 'hono/tiny';
 import { token } from '../crypto';
 import { fail, jsonObject } from '../http';
 import { requireAccess } from '../services/auth';
 import { MESSAGE_BODY, ownedBox, RECEIVED, serializeEmail } from '../services/mailboxes';
 import type { App, Ctx, EmailRow } from '../types';
-import { isoMessage, messagePage, type MessageRow } from './v1-mail';
+import { isoMessage, messagePage, readerMessage, READER_COLUMNS, type MessageRow, type ReaderFields } from './v1-mail';
 
 const privateShares = new Hono<App>();
 const publicShares = new Hono<App>();
@@ -79,10 +79,11 @@ publicShares.get('/message/:token', async c => {
     .bind(c.req.param('token')).first<{ message_id: string; expires_at: number | null }>();
   if (!share) fail(404, 'Share link not found or expired');
   if (share.expires_at !== null && share.expires_at <= Date.now()) fail(410, 'Share link has expired');
-  const message = await c.env.DB.prepare('SELECT ' + MESSAGE_BODY + ' FROM message WHERE id = ?')
-    .bind(share.message_id).first<MessageRow>();
+  const details = c.req.query('view') === 'reader';
+  const message = await c.env.DB.prepare('SELECT ' + MESSAGE_BODY + (details ? READER_COLUMNS : '') + ' FROM message WHERE id = ?')
+    .bind(share.message_id).first<MessageRow & ReaderFields>();
   if (!message) fail(404, 'Message not found');
-  return c.json({ message: isoMessage(message) });
+  return c.json({ message: details ? isoMessage(readerMessage(message)) : isoMessage(message) });
 });
 
 publicShares.get('/:token', async c => c.json({ email: serializeEmail(await sharedEmail(c, c.req.param('token')), false) }));
@@ -92,10 +93,11 @@ publicShares.get('/:token/messages', async c => {
 });
 publicShares.get('/:token/messages/:messageId', async c => {
   const box = await sharedEmail(c, c.req.param('token'));
-  const message = await c.env.DB.prepare('SELECT ' + MESSAGE_BODY + ' FROM message WHERE emailId = ? AND id = ? AND ' + RECEIVED)
-    .bind(box.id, c.req.param('messageId')).first<MessageRow>();
+  const details = c.req.query('view') === 'reader';
+  const message = await c.env.DB.prepare('SELECT ' + MESSAGE_BODY + (details ? READER_COLUMNS : '') + ' FROM message WHERE emailId = ? AND id = ? AND ' + RECEIVED)
+    .bind(box.id, c.req.param('messageId')).first<MessageRow & ReaderFields>();
   if (!message) fail(404, 'Message not found');
-  return c.json({ message: isoMessage(message) });
+  return c.json({ message: details ? isoMessage(readerMessage(message)) : isoMessage(message) });
 });
 
 export { privateShares, publicShares };

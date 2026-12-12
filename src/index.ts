@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono } from 'hono/tiny';
 import { HTTPException } from 'hono/http-exception';
 import { admin } from './routes/admin';
 import { changePassword, register } from './routes/accounts';

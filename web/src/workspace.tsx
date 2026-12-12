@@ -1,11 +1,20 @@
+import { lazyPanel } from './lazy';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { addressDomain, api, errorText, mailPath, segment, type Account, type FeedMessage, type Mailbox, type MailDetail } from './api';
+import { addressDomain, api, errorText, mailPath, segment, type Account, type FeedMessage, type MailDetail } from './api';
 import { useHistory } from './history';
 import { useInbox } from './inbox';
-import { Assets, CreateBoxes, Drawer, ExpiryOptions, inGroup, matchesBox } from './mailboxes';
+import { inGroup, matchesBox } from './box-fields';
 import { Reader } from './reader';
-import { Settings } from './settings';
-import { Brand, Copy, copyText, formatTime, Modal, ThemeButton } from './ui';
+import { Brand, Copy, formatTime, ThemeButton } from './ui';
+import { createShare, ShareResult } from './share-tools';
+
+const Assets = lazyPanel(() => import('./assets').then(module => module.Assets));
+const Settings = lazyPanel(() => import('./settings').then(module => module.Settings));
+const Drawer = lazyPanel(() => import('./mailboxes').then(module => module.Drawer));
+const CreateBoxes = lazyPanel(() => import('./mailboxes').then(module => module.CreateBoxes));
+
+const BoxScope = lazyPanel(() => import('./box-scope').then(module => module.BoxScope));
+const Command = lazyPanel(() => import('./command').then(module => module.Command));
 
 type Overlay = 'assets' | 'command' | 'create' | 'settings' | null;
 
@@ -30,6 +39,8 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
   const search = useRef<HTMLInputElement>(null);
+  const reader = useRef<HTMLElement>(null);
+  const feedList = useRef<HTMLDivElement>(null);
   const keyword = query.trim().toLowerCase();
   const configuredDomains = useMemo(() => [...new Set(account.emailDomains.split(',').map(domain => domain.trim()).filter(Boolean))], [account.emailDomains]);
   const counts = useMemo(() => {
@@ -58,15 +69,36 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
   const permanentCount = inbox.boxes.filter(box => box.isPermanent).length;
   const checked = new Set([...selected].filter(id => boxIndex.has(id) && !boxIndex.get(id)?.isPermanent));
 
+  const shortcutActions = useRef<(key: string) => boolean>(() => false);
+  shortcutActions.current = key => {
+    if (!canUseMail || overlay) return false;
+    if (key === '/') { search.current?.focus(); return true; }
+    if (key === 'r') { void inbox.refresh(true); return true; }
+    if (key === 'c') {
+      const copy = reader.current?.querySelector<HTMLButtonElement>('.otp-plaque button');
+      if (!copy) return false;
+      copy.click(); return true;
+    }
+    if ((key === 'j' || key === 'k') && active) {
+      const index = messages.indexOf(active) + (key === 'j' ? 1 : -1);
+      if (messages[index]) {
+        setActiveId(messages[index].id);
+        feedList.current?.children[index]?.scrollIntoView({ block: 'nearest' });
+      }
+      return true;
+    }
+    return false;
+  };
   useEffect(() => {
     function shortcuts(event: KeyboardEvent) {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+      if (event.defaultPrevented || event.isComposing) return;
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         setOverlay(value => value === 'command' ? null : 'command');
-      } else if (event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey &&
-          !document.querySelector('dialog:modal') && !(event.target as Element | null)?.closest('input, textarea, select, [contenteditable]')) {
+      } else if (!event.metaKey && !event.ctrlKey && !event.altKey &&
+          !document.querySelector('dialog:modal') && !(event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]')) &&
+          (!event.repeat || ['j', 'k'].includes(event.key)) && shortcutActions.current(event.key.toLowerCase())) {
         event.preventDefault();
-        search.current?.focus();
       }
     }
     document.addEventListener('keydown', shortcuts);
@@ -173,7 +205,7 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
         {currentBox && <BoxScope key={currentBox.id} box={currentBox} changed={() => inbox.refresh(true)} clear={() => pickBox(currentBox.id)}
           remove={() => removeOne(currentBox.id, currentBox.address)} busy={busy}/>}
         {!drawer && keyword && matchingBoxes.length > 0 && <div class="box-results" aria-label="匹配邮箱">{matchingBoxes.map(box => <button key={box.id} type="button" onClick={() => pickBox(box.id)}>{box.address}</button>)}</div>}
-        <div class="feed-scroll">
+        <div class="feed-scroll" ref={feedList}>
           {messages.map(message => <div key={message.id} class={'mail-row' + (message.id === active?.id ? ' chosen' : '') + (!message.isRead ? ' unread' : '')}>
             <button type="button" class="mail-select" aria-pressed={message.id === active?.id} onClick={() => { setActiveId(message.id); setMobileReader(true); }}>
               <span class="mail-meta"><span class="recipient">{message.email}</span><time dateTime={new Date(message.receivedAt).toISOString()}>{formatTime(message.receivedAt)}</time></span>
@@ -185,7 +217,7 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
           {displayed.feed?.nextCursor && <button type="button" class="more" disabled={displayed.loadingMore} onClick={() => void displayed.more()}>{displayed.loadingMore ? '加载中…' : keyword ? '加载更早邮件以继续搜索' : '加载更早邮件'}</button>}
         </div>
       </section>
-      <section class="reader" aria-label="邮件阅读器">
+      <section class="reader" ref={reader} aria-label="邮件阅读器">
         <button type="button" class="back" onClick={() => setMobileReader(false)}>‹ 返回收件瀑布</button>
         {active ? <PrivateReader key={active.id} selection={active} update={async isRead => {
           inbox.setRead(active.id, isRead); await inbox.refresh(true);
@@ -207,50 +239,6 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
       { label: '退出登录', hint: account.user.username, run: signOut },
     ]}/>}
   </div>;
-}
-
-async function createShare(emailId: string, messageId?: string) {
-  const messagePath = messageId ? '/messages/' + segment(messageId) : '';
-  const { token } = await api<{ token: string }>('/emails/' + segment(emailId) + messagePath + '/share', 'POST', { expiresIn: 86_400_000 });
-  const url = new URL('/shared/' + (messageId ? 'message/' : '') + segment(token), location.origin).href;
-  return { url, copied: await copyText(url).then(() => true, () => false) };
-}
-
-function ShareResult({ url, copied }: Awaited<ReturnType<typeof createShare>>) {
-  return <div class="share-result"><a href={url} target="_blank" rel="noopener noreferrer">{url}</a>
-    <Copy value={url} label={copied ? '✓ 已复制 · 1 天有效' : '复制链接 · 1 天有效'}/></div>;
-}
-
-function BoxScope({ box, clear, remove, busy, changed }: {
-  box: Mailbox; clear: () => void; remove: () => void; busy: boolean; changed: () => Promise<void>;
-}) {
-  const [share, setShare] = useState<Awaited<ReturnType<typeof createShare>>>();
-  const [error, setError] = useState('');
-  const [pending, setPending] = useState(false);
-  const [edit, setEdit] = useState(false);
-  const { id, address } = box;
-  return <>
-    <div class="scope"><button type="button" class="quiet" onClick={clear} title="取消邮箱筛选">{address} ×</button>
-      <button type="button" disabled={pending} onClick={async () => {
-        setPending(true); setError('');
-        try { setShare(await createShare(id)); }
-        catch (failure) { setError(errorText(failure)); }
-        finally { setPending(false); }
-      }}>分享邮箱</button>
-      <button type="button" onClick={() => setEdit(!edit)}>备注与有效期</button>
-      <button type="button" class="danger" disabled={busy} onClick={remove}>删除邮箱</button></div>
-    {box.note && <p class="box-scope-note">{box.note}</p>}
-    {edit && <form class="scope-edit stack" onSubmit={async event => {
-      event.preventDefault(); const fields = new FormData(event.currentTarget); const expiry = fields.get('expiry');
-      setPending(true); setError('');
-      try { await api('/v2/emails/' + segment(id), 'PATCH', { note: fields.get('note'), ...(expiry ? { expiryTime: Number(expiry) } : {}) }); await changed(); setEdit(false); }
-      catch (failure) { setError(errorText(failure)); } finally { setPending(false); }
-    }}><label>用途备注<input name="note" defaultValue={box.note ?? ''} maxLength={300}/></label>
-      {!box.isPermanent && <label>延长有效期<select name="expiry" aria-label="延长有效期"><option value="">保留有效期</option><ExpiryOptions/></select></label>}
-      <button type="submit" disabled={pending}>保存邮箱</button></form>}
-    {share && <ShareResult {...share}/>}
-    {error && <p class="notice error" role="alert">{error}</p>}
-  </>;
 }
 
 function PrivateReader({ selection, update, deleted, remove, locked }: {
@@ -294,27 +282,4 @@ function PrivateReader({ selection, update, deleted, remove, locked }: {
     {error && <div class="notice error" role="alert">{error}{!message && <button type="button" onClick={() => { setError(''); setReload(value => value + 1); }}>重试</button>}</div>}
     {message ? <Reader message={message} summary={selection}/> : !error && <p class="empty">正在加载邮件…</p>}
   </>;
-}
-
-function Command({ commands, close }: { commands: { label: string; hint: string; run: () => void }[]; close: () => void }) {
-  const [unread, setUnread] = useState(false);
-  const [serverQuery, setServerQuery] = useState('');
-  const [query, setQuery] = useState('');
-  const [index, setIndex] = useState(0);
-  const matches = commands.filter(command => (command.label + ' ' + command.hint).toLowerCase().includes(query.trim().toLowerCase()));
-  return <Modal title="快捷指令" size="command" close={close}>
-    <div class="commands" onKeyDown={event => {
-      if (!matches.length) return;
-      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-        event.preventDefault();
-        setIndex((index + (event.key === 'ArrowDown' ? 1 : matches.length - 1)) % matches.length);
-      } else if (event.key === 'Enter' && event.target instanceof HTMLInputElement) {
-        event.preventDefault(); matches[index].run();
-      }
-    }}>
-      <input type="search" value={query} autoFocus aria-label="搜索指令" placeholder="输入指令…" onInput={event => { setQuery(event.currentTarget.value); setIndex(0); }}/>
-      {matches.map((command, row) => <button type="button" key={command.label} class={row === index ? 'chosen' : ''} onMouseEnter={() => setIndex(row)} onClick={command.run}>{command.label}<small>{command.hint}</small></button>)}
-      {!matches.length && <p class="empty">未找到指令。</p>}
-    </div>
-  </Modal>;
 }

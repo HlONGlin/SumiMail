@@ -6,7 +6,9 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index';
 import { legacyPasswordMatches } from '../src/crypto';
 import { GITHUB_CALLBACK } from '../src/services/github';
+import { cacheDelete, cacheGet, cachePut, L1_MS } from '../src/services/cache';
 import { PERMANENT } from '../src/services/mailboxes';
+import { boxOtp, publishOtp } from '../src/services/otp-cache';
 import type { Env } from '../src/types';
 
 declare global {
@@ -52,6 +54,61 @@ async function login(username: string) {
   expect(cookie).toMatch(/__Host-sumimail=.*HttpOnly.*Secure.*SameSite=Lax/);
   return cookie.split(';', 1)[0];
 }
+
+describe('Phase 4 cache fast paths', () => {
+  it('bounds L1 lifetime and size and clears both cache tiers', async () => {
+    const base = 'https://l1-cache.example.org';
+    const key = 'fixture';
+    const now = Date.now();
+    const edge = await caches.open('sumimail-v1');
+    const path = base + '/__sumimail_cache__/' + key;
+    await cachePut(base, key, { value: 1 }, now + 30_000);
+    await edge.delete(path);
+    expect(await cacheGet(base, key)).toEqual({ value: 1 });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + L1_MS + 100);
+    try { expect(await cacheGet(base, key)).toBeNull(); }
+    finally { clock.mockRestore(); }
+    await cachePut(base, key, { value: 2 }, Date.now() + 30_000);
+    await cacheDelete(base, key);
+    expect(await cacheGet(base, key)).toBeNull();
+    expect(await edge.match(path)).toBeUndefined();
+
+    await cachePut(base, key, 'oldest', Date.now() + 30_000);
+    await edge.delete(path);
+    for (let index = 0; index < 512; index++) await cachePut(base, 'item-' + index, index, Date.now() + 30_000);
+    expect(await cacheGet(base, key)).toBeNull();
+    expect(await cacheGet(base, 'item-511')).toBe(511);
+  });
+
+  it('backfills the aggregate, reads only two keys cold and picks up dashboard domain edits', async () => {
+    const base = 'https://aggregate-cache.example.org';
+    const key = 'SUMIMAIL_CONFIG_V1';
+    const config = new Map<string, string>([['EMAIL_DOMAINS', 'first.example.org'], ['MAX_EMAILS', '42'], ['TURNSTILE_SECRET_KEY', 'private']]);
+    const get = vi.fn(async (name: string, options?: { type?: string }) => {
+      const value = config.get(name);
+      return options?.type === 'json' && value !== undefined ? JSON.parse(value) : value ?? null;
+    });
+    const put = vi.fn(async (name: string, value: string) => { config.set(name, value); });
+    const bindings = { ...env, SITE_CONFIG: { get, put } as unknown as KVNamespace };
+    const read = (host = base) => request('/api/auth/session', {}, null, bindings, host);
+    expect((await read()).status).toBe(200);
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(config.get(key)!)).toMatchObject({ MAX_EMAILS: '42' });
+    expect(config.get(key)).not.toContain('private');
+    get.mockClear();
+    const cold = 'https://aggregate-cache-2.example.org';
+    const options = { headers: { Cookie: emperorCookie } };
+    const signedIn = () => request('/api/auth/session', options, null, bindings, cold);
+    expect(await (await signedIn()).json()).toMatchObject({ emailDomains: 'first.example.org', maxEmails: '42' });
+    expect(get.mock.calls.map(([name]) => name).sort()).toEqual(['EMAIL_DOMAINS', key]);
+    config.set('EMAIL_DOMAINS', 'dashboard.example.org');
+    expect(await (await signedIn()).json()).toMatchObject({ emailDomains: 'first.example.org' });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000);
+    try { expect(await (await signedIn()).json()).toMatchObject({ emailDomains: 'dashboard.example.org' }); }
+    finally { clock.mockRestore(); }
+    expect(put).toHaveBeenCalledTimes(1);
+  });
+});
 
 beforeAll(async () => {
   const db = env.DB;
@@ -117,7 +174,11 @@ describe('MoeMail compatibility on migrated D1', () => {
     const loginPath = '/api/auth/login';
     const credentials = { username: 'holi', password };
     const upstream = vi.spyOn(globalThis, 'fetch');
-    await env.SITE_CONFIG.put('TURNSTILE_ENABLED', 'true');
+    const config = { defaultRole: 'civilian', emailDomains: domain, adminContact: '', maxEmails: '30' };
+    const update = (enabled: boolean) => request('/api/config', json('POST', {
+      ...config, turnstile: { enabled, siteKey: 'public-turnstile-fixture' },
+    }, emperorCookie), null, env, base);
+    expect((await update(true)).status).toBe(200);
     try {
       const bootstrap = await request('/api/auth/session', {}, null, env, base);
       expect(await bootstrap.json()).toMatchObject({
@@ -137,7 +198,7 @@ describe('MoeMail compatibility on migrated D1', () => {
       }));
     } finally {
       upstream.mockRestore();
-      await env.SITE_CONFIG.delete('TURNSTILE_ENABLED');
+      expect((await update(false)).status).toBe(200);
     }
   });
 
@@ -614,6 +675,67 @@ describe('v2 inbox and Worker events', () => {
     } finally {
       socket.close(1000);
     }
+  });
+
+  it('extracts OTP for the opt-in reader of legacy mail and keeps classic share fields', async () => {
+    const at = Date.now();
+    const id = 'legacy-reader-otp';
+    const path = '/api/emails/' + box + '/' + id;
+    await env.DB.prepare("INSERT INTO message (id, emailId, subject, content, received_at, sent_at) VALUES (?, ?, 'Verification code', 'Your verification code is 492713', ?, ?)")
+      .bind(id, box, at, at).run();
+    try {
+      const share = await request('/api/emails/' + box + '/messages/' + id + '/share', json('POST', { expiresIn: 60_000 }));
+      expect(share.status).toBe(201);
+      const { token } = await share.json<{ token: string }>();
+      const shared = '/api/shared/message/' + token;
+      for (const [target, key] of [[path, oldKey], [shared, null]] as const) {
+        const reader = await request(target + '?view=reader', {}, key);
+        expect(await reader.json()).toMatchObject({ message: { id, otp: '492713', verifyLink: null, attachments: [] } });
+        const classic = await (await request(target, {}, key)).json<{ message: object }>();
+        expect(classic.message).not.toHaveProperty('otp');
+        expect(classic.message).not.toHaveProperty('attachments');
+      }
+    } finally {
+      await env.DB.prepare('DELETE FROM message WHERE id = ?').bind(id).run();
+    }
+  });
+
+  it('serves warm OTP and wait requests without D1 and invalidates on message and mailbox deletion', async () => {
+    const { id } = await (await request('/api/emails/generate', json('POST', { name: 'hot-otp', domain }))).json<{ id: string }>();
+    expect(await inbound('hot-otp', 'Verification code: 309615')).not.toHaveBeenCalled();
+    const path = '/api/v2/otp/' + id;
+    const initial = await request(path);
+    const tag = initial.headers.get('ETag')!;
+    const summary = await initial.json<{ otp: string; receivedAt: number }>();
+    expect(summary.otp).toBe('309615');
+    const never = vi.fn(() => { throw new Error('D1 accessed'); });
+    const sentinel = { ...env, DB: { prepare: never, batch: never } as unknown as D1Database };
+    expect(await (await request(path, {}, oldKey, sentinel)).json()).toEqual(summary);
+    expect((await request(path, { headers: { 'If-None-Match': tag } }, oldKey, sentinel)).status).toBe(304);
+    expect(await (await request('/api/v2/emails/' + id + '/wait', {}, oldKey, sentinel)).json()).toEqual(summary);
+    expect(never).not.toHaveBeenCalled();
+    const other = await request(path, { headers: { Cookie: dukeCookie, 'If-None-Match': tag } }, null);
+    expect(other.status).toBe(403);
+    expect(await (await request(path + '?after=' + summary.receivedAt)).json()).toMatchObject({ otp: null, receivedAt: null });
+
+    const otpKey = boxOtp(id);
+    const cached = await env.SITE_CONFIG.get(otpKey, 'json') as object;
+    const expire = { ...env, SITE_CONFIG: { get: (key: string, options?: KVNamespaceGetOptions<'json'>) => key === otpKey
+      ? Promise.resolve({ ...cached, expiresAt: Date.now() - 1, otp: '111111' })
+      : options?.type === 'json' ? env.SITE_CONFIG.get(key, { type: 'json', cacheTtl: options.cacheTtl })
+        : env.SITE_CONFIG.get(key, { cacheTtl: options?.cacheTtl }) } as unknown as KVNamespace };
+    expect(await (await request(path, {}, oldKey, expire)).json()).toEqual(summary);
+
+    const msg = await env.DB.prepare('SELECT id FROM message WHERE emailId = ?').bind(id).first<string>('id');
+    expect((await request('/api/emails/' + id + '/' + msg, { method: 'DELETE' })).status).toBe(200);
+    expect(await env.SITE_CONFIG.get(otpKey)).toBeNull();
+    expect(await (await request(path, { headers: { 'If-None-Match': tag } })).json()).toMatchObject({ otp: null });
+    const row = await env.DB.prepare('SELECT id, userId, address, expires_at, created_at FROM email WHERE id = ?').bind(id).first<import('../src/types').EmailRow>();
+    await publishOtp(env, row!, { ...summary, from: null, verifyLink: null }, null);
+    expect(await (await request(path)).json()).toMatchObject({ otp: null });
+    expect((await request('/api/v2/emails/batch-delete', json('POST', { ids: [id] }))).status).toBe(200);
+    expect(await env.SITE_CONFIG.get(otpKey)).toBeNull();
+    expect((await request(path)).status).toBe(403);
   });
 
   it('persists attachment metadata and signs Webhook and Telegram notifications', async () => {

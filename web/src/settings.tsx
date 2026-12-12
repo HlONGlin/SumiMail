@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api, errorText, segment, type Account, type ApiKey, type Webhook } from './api';
-import { desktopEnabled, setDesktopEnabled } from './desktop';
+import { setDesktopEnabled } from './desktop';
+import { desktopEnabled } from './desktop-preference';
 import { ConfigSettings, ShieldSettings, UserSettings } from './admin-settings';
 import { Copy, formatTime, fullDate, Modal } from './ui';
 
