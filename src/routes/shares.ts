@@ -48,7 +48,7 @@ function shareRoutes(base: string, table: 'email_share' | 'message_share', colum
     }
     const id = await prepare(c);
     const row = await c.env.DB.prepare('INSERT INTO ' + table + ' (id, ' + column + ', token, created_at, expires_at) VALUES (?, ?, ?, ?, ?) RETURNING ' + columns)
-      .bind(crypto.randomUUID(), id, token(12), now, expiresIn ? now + expiresIn : null).first<Share>();
+      .bind(crypto.randomUUID(), id, 's_' + token(12), now, expiresIn ? now + expiresIn : null).first<Share>();
     return c.json(serialize(row!), 201);
   });
   const remove = async (c: Ctx) => {
