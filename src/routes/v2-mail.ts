@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { boundedInteger, fail, jsonObject } from '../http';
 import { requireAccess } from '../services/auth';
 import { boxVersion, conditional, publishVersion, userVersion } from '../services/versions';
-import { createMailboxes, deleteMailboxes, ownedBox, page, pageFilter, RECEIVED } from '../services/mailboxes';
+import { createMailboxes, deleteMailboxes, ownedBox, page, pageFilter, PERMANENT, RECEIVED } from '../services/mailboxes';
 import { inboxHub } from '../services/inbox-hub';
 import { extractOtp } from '../services/otp';
 import { securityStats } from '../security';
@@ -15,6 +15,24 @@ interface FeedRow {
   id: string; emailId: string; email: string; from: string | null; subject: string;
   receivedAt: number; otp: string | null; verifyLink: string | null; isRead: number;
 }
+
+v2.get('/mailboxes', async c => {
+  const userId = c.get('principal').userId;
+  const validator = await conditional(c, userVersion(userId));
+  if (!validator) return c.body(null, 304);
+  const { results } = await c.env.DB.prepare(
+    `SELECT e.id, e.address, e.created_at createdAt, e.expires_at expiresAt,
+      (SELECT count(*) FROM message WHERE emailId = e.id AND ${RECEIVED} AND is_read = 0) unreadCount,
+      (SELECT otp_code FROM message WHERE emailId = e.id AND ${RECEIVED} AND otp_code IS NOT NULL
+        ORDER BY received_at DESC, id DESC LIMIT 1) latestOtp
+      FROM email e WHERE e.userId = ? AND e.expires_at > ?
+      ORDER BY e.created_at DESC, e.id DESC LIMIT 500`,
+  ).bind(userId, Date.now()).all<{
+    id: string; address: string; createdAt: number; expiresAt: number; unreadCount: number; latestOtp: string | null;
+  }>();
+  await validator(Math.min(...results.map(row => row.expiresAt)));
+  return c.json({ mailboxes: results.map(row => ({ ...row, isPermanent: row.expiresAt >= PERMANENT })) });
+});
 
 v2.get('/feed', async c => {
   const userId = c.get('principal').userId;

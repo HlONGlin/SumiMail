@@ -6,10 +6,15 @@ import type { Ctx, Env, Principal, Role } from '../types';
 import { cacheGet, cachePut, CACHE_SECONDS } from './cache';
 import { publicConfig, verifyTurnstile } from './config';
 
-const COOKIE = '__Host-sumimail';
 const SESSION_SECONDS = 8 * 60 * 60;
-const cookieOptions = { path: '/', httpOnly: true, secure: true, sameSite: 'Lax' } as const;
+const cookieOptions = { path: '/', httpOnly: true, sameSite: 'Lax' } as const;
 const knownRoles: Role[] = ['emperor', 'duke', 'knight', 'civilian'];
+
+function sessionCookie(c: Ctx) {
+  const { protocol, hostname } = new URL(c.req.url);
+  const localHttp = protocol === 'http:' && (hostname === 'localhost' || hostname === '127.0.0.1');
+  return { name: localHttp ? 'sumimail' : '__Host-sumimail', secure: !localHttp };
+}
 
 export const ROLE_SQL = `(SELECT group_concat(r.name) FROM user_role ur JOIN role r ON r.id = ur.role_id
   WHERE ur.user_id = u.id)`;
@@ -48,10 +53,16 @@ async function apiPrincipal(c: Ctx, value: string, digest: string): Promise<Prin
 }
 
 async function sessionPrincipal(c: Ctx): Promise<Principal> {
-  const cookie = getCookie(c, COOKIE);
-  if (!cookie || cookie.length > 2048) fail(401, 'Authentication required');
+  const principal = await readSession(c);
+  if (!principal) fail(401, 'Authentication required');
+  return principal;
+}
+
+async function readSession(c: Ctx): Promise<Principal | null> {
+  const cookie = getCookie(c, sessionCookie(c).name);
+  if (!cookie || cookie.length > 2048) return null;
   const pieces = cookie.split('.');
-  if (pieces.length !== 2 || !await verify(sessionSecret(c.env), 'session:' + pieces[0], pieces[1])) fail(401, 'Invalid session');
+  if (pieces.length !== 2 || !await verify(sessionSecret(c.env), 'session:' + pieces[0], pieces[1])) return null;
   try {
     const { userId, roles, expiresAt } = JSON.parse(decodeBase64(fromBase64url(pieces[0]))) as Omit<Principal, 'kind'>;
     if (typeof userId === 'string' && Array.isArray(roles) && Number.isSafeInteger(expiresAt) && expiresAt > Date.now()) {
@@ -60,7 +71,23 @@ async function sessionPrincipal(c: Ctx): Promise<Principal> {
   } catch {
     // An invalid payload is handled as an invalid session.
   }
-  fail(401, 'Invalid or expired session');
+  return null;
+}
+
+export async function session(c: Ctx) {
+  const [principal, config] = await Promise.all([readSession(c), publicConfig(c)]);
+  if (principal) {
+    const user = await c.env.DB.prepare('SELECT id, username, name FROM user WHERE id = ?').bind(principal.userId)
+      .first<{ id: string; username: string; name: string | null }>();
+    if (user) return c.json({
+      authenticated: true,
+      user: { ...user, name: user.name ?? user.username, roles: principal.roles.map(name => ({ name })) },
+      realtimeMode: c.env.REALTIME_MODE === 'do' && c.env.INBOX_HUB ? 'do' : 'etag',
+      emailDomains: config.emailDomains,
+      maxEmails: config.maxEmails,
+    });
+  }
+  return c.json({ authenticated: false, turnstile: config.turnstile });
 }
 
 export async function authenticate(c: Ctx, next: () => Promise<void>) {
@@ -120,12 +147,14 @@ export async function login(c: Ctx) {
   }
   const expiresAt = Date.now() + SESSION_SECONDS * 1000;
   const data = base64url(encodeBase64(JSON.stringify({ userId: row.id, roles, expiresAt })));
-  setCookie(c, COOKIE, data + '.' + await sign(secret, 'session:' + data), { ...cookieOptions, maxAge: SESSION_SECONDS });
+  const { name, secure } = sessionCookie(c);
+  setCookie(c, name, data + '.' + await sign(secret, 'session:' + data), { ...cookieOptions, secure, maxAge: SESSION_SECONDS });
   return c.json({ user: { id: row.id, username: row.username, name: row.name ?? row.username, image: row.image, roles: roles.map(name => ({ name })) }, expiresAt });
 }
 
 export function logout(c: Ctx) {
   sameOrigin(c);
-  setCookie(c, COOKIE, '', { ...cookieOptions, maxAge: 0 });
+  const { name, secure } = sessionCookie(c);
+  setCookie(c, name, '', { ...cookieOptions, secure, maxAge: 0 });
   return c.json({ success: true });
 }

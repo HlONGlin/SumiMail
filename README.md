@@ -1,6 +1,6 @@
 # SumiMail 墨邮
 
-Phase 1 单体 Cloudflare Worker 提供 HTTP API、Email Routing 收信、Cron 清理及可选的 InboxHub 实时推送。
+Preact 工作台与单体 Cloudflare Worker 共用同一站点。Worker 提供 HTTP API、Email Routing 收信、Cron 清理及可选的 InboxHub 实时推送。
 
 ## 本地验证
 
@@ -8,12 +8,13 @@ Phase 1 单体 Cloudflare Worker 提供 HTTP API、Email Routing 收信、Cron �
 npm ci
 npm run check
 npm test
-npm run build:dry
-npx wrangler d1 migrations apply DB --local --config wrangler.example.jsonc
-npm run dev
+npm run build
+npm run dev:seed
 ```
 
-本地登录需在 .dev.vars 中设置 AUTH_SECRET 和 SESSION_SECRET，并在本地 D1 导入测试账号。AUTH_SECRET 必须与旧 MoeMail 计算密码哈希时的原值相同。SESSION_SECRET 使用独立随机值，至少 32 个字符。旧账号通过 POST /api/auth/login 提交用户名和密码，重新登录即可获取 SumiMail 会话。启用 Turnstile 后，登录请求还需提供 turnstileToken。
+在浏览器打开 http://127.0.0.1:8787，使用 holi / sumimail-local-demo 登录。种子库独立保存在 .wrangler/seed-state，提供 40 个邮箱、永久箱与验证码邮件。运行 npm run dev:seed -- --do 可启用本地 InboxHub，默认使用 ETag。npm run build 先生成 public/，再执行 Wrangler 干跑。
+
+使用自己的本地 D1 时，执行 npx wrangler d1 migrations apply DB --local --config wrangler.example.jsonc，导入本地账号并设置 .dev.vars 后运行 npm run dev。AUTH_SECRET 必须与旧 MoeMail 的密码盐相同。SESSION_SECRET 使用至少 32 个字符的独立随机值。HTTP 开发 Cookie 仅用于 localhost 和 127.0.0.1。
 
 ## D1 迁移
 
@@ -30,6 +31,8 @@ npm run dev
 | 分享 | POST 或 GET /api/emails/:id/share，DELETE /api/emails/:id/share/:shareId，GET /api/shared/:token | 创建返回 201 和分享记录。支持单邮件分享及旧公开分享的列表和详情路由 |
 | 新增、轮换、吊销密钥 | POST /api/api-keys、/api/api-keys/:id/rotate、/api/api-keys/:id/revoke | 登录会话管理密钥。首次创建和轮换时返回明文 Key |
 | 聚合收件 | GET /api/v2/feed，支持 domain、emailId、unread、cursor、limit | {messages, nextCursor, total} |
+| 会话启动 | GET /api/auth/session | 访客获得公开 Turnstile 配置，已登录用户获得账号、实时模式、域名及配额 |
+| 邮箱索引 | GET /api/v2/mailboxes | {mailboxes}，最多 500 个未过期邮箱，含未读数、永久标记与最近验证码，支持 ETag |
 | 变更已读状态 | PATCH /api/v2/emails/:emailId/messages/:messageId/read，提交 {isRead} | {success} |
 | 取码 | GET /api/v2/otp/:emailId 或 /api/v2/emails/:emailId/wait?timeout=25&after=0 | {otp, verifyLink, from, receivedAt}。时间为 Unix 毫秒，无匹配时字段为 null |
 | 批量建箱 | POST /api/v2/emails/batch，提交 {emails: [{name, expiryTime, domain}]} | {emails: [{id, email}]}。每次 1–50 项并原子执行 |

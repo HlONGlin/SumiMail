@@ -28,12 +28,12 @@ let dukeCookie: string;
 let ip = 0;
 const nextIp = () => '2001:db8::' + (++ip).toString(16);
 
-function request(path: string, options?: RequestInit, key: string | null = oldKey, overrides?: Env) {
+function request(path: string, options?: RequestInit, key: string | null = oldKey, overrides?: Env, base = origin) {
   const headers = new Headers(options?.headers);
   if (!headers.has('CF-Connecting-IP')) headers.set('CF-Connecting-IP', nextIp());
   if (key) headers.set('X-API-Key', key);
   const ctx = createExecutionContext();
-  const response = Promise.resolve(worker.fetch(new Request(origin + path, { ...options, headers }), overrides ?? env, ctx));
+  const response = Promise.resolve(worker.fetch(new Request(base + path, { ...options, headers }), overrides ?? env, ctx));
   return response.then(async res => {
     await waitOnExecutionContext(ctx);
     return res;
@@ -74,6 +74,86 @@ beforeAll(async () => {
 });
 
 describe('MoeMail compatibility on migrated D1', () => {
+  it('bootstraps with public Turnstile fields and only recognizes signed session cookies', async () => {
+    const path = '/api/auth/session';
+    const anonymous = { authenticated: false, turnstile: { enabled: false, siteKey: 'public-turnstile-fixture' } };
+    const response = await request(path);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(await response.json()).toEqual(anonymous);
+    const cookie = { headers: { Cookie: emperorCookie } };
+    const signedIn = await request(path, cookie, null);
+    expect(signedIn.status).toBe(200);
+    expect(await signedIn.json()).toEqual({
+      authenticated: true, user: { id: 'u1', username: 'holi', name: 'holi', roles: [{ name: 'emperor' }] },
+      realtimeMode: 'do', emailDomains: domain, maxEmails: '30',
+    });
+    expect(await (await request(path, { headers: { Cookie: emperorCookie + 'a' } }, null)).json()).toEqual(anonymous);
+    expect(await (await request(path, cookie, null, { ...env, INBOX_HUB: undefined })).json()).toMatchObject({ realtimeMode: 'etag' });
+    expect((await request('/api/me')).status).toBe(403);
+  });
+
+  it('scopes the ordinary HTTP cookie to localhost and 127.0.0.1 and clears it on logout', async () => {
+    for (const base of ['http://localhost:8787', 'http://127.0.0.1:8787', 'https://localhost:8787', 'http://example.org']) {
+      const local = base.startsWith('http://localhost:') || base.startsWith('http://127.0.0.1:');
+      const response = await request('/api/auth/login', json('POST', { username: 'holi', password }), null, env, base);
+      expect(response.status).toBe(200);
+      const header = response.headers.get('Set-Cookie')!;
+      expect(header.startsWith((local ? 'sumimail' : '__Host-sumimail') + '=')).toBe(true);
+      expect(header.includes('; Secure')).toBe(!local);
+      const cookie = header.split(';', 1)[0];
+      const options = { headers: { Cookie: cookie } };
+      expect(await (await request('/api/auth/session', options, null, env, base)).json()).toMatchObject({ authenticated: true });
+      if (local) expect(await (await request('/api/auth/session', options, null)).json()).toMatchObject({ authenticated: false });
+      const signedOut = await request('/api/auth/logout', { ...options, method: 'POST' }, null, env, base);
+      expect(signedOut.headers.get('Set-Cookie')).toContain((local ? 'sumimail' : '__Host-sumimail') + '=; Max-Age=0');
+    }
+  });
+
+  it('requires a Turnstile token when enabled and verifies it against the request hostname', async () => {
+    const base = 'https://turnstile-fixture.example.org';
+    const endpoint = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
+    const loginPath = '/api/auth/login';
+    const credentials = { username: 'holi', password };
+    const upstream = vi.spyOn(globalThis, 'fetch');
+    await env.SITE_CONFIG.put('TURNSTILE_ENABLED', 'true');
+    try {
+      const bootstrap = await request('/api/auth/session', {}, null, env, base);
+      expect(await bootstrap.json()).toEqual({
+        authenticated: false, turnstile: { enabled: true, siteKey: 'public-turnstile-fixture' },
+      });
+      expect((await request(loginPath, json('POST', credentials), null, env, base)).status).toBe(400);
+      expect(upstream).not.toHaveBeenCalled();
+      const form = json('POST', { ...credentials, turnstileToken: 'fixture-token' });
+      upstream.mockResolvedValueOnce(Response.json({ success: true, hostname: 'different.example.org' }));
+      expect((await request(loginPath, form, null, env, base)).status).toBe(403);
+      upstream.mockResolvedValueOnce(Response.json({ success: true, hostname: new URL(base).hostname }));
+      const signedIn = await request(loginPath, form, null, env, base);
+      expect(signedIn.status).toBe(200);
+      expect(signedIn.headers.get('Set-Cookie')).toContain('__Host-sumimail=');
+      expect(upstream).toHaveBeenLastCalledWith(endpoint, expect.objectContaining({
+        method: 'POST', body: new URLSearchParams({ secret: 'private-turnstile-fixture', response: 'fixture-token' }),
+      }));
+    } finally {
+      upstream.mockRestore();
+      await env.SITE_CONFIG.delete('TURNSTILE_ENABLED');
+    }
+  });
+
+  it('serves the SPA shell on the home and share routes while probes return 404', async () => {
+    const shell = await request('/', {}, null);
+    expect(shell.status).toBe(200);
+    const html = await shell.text();
+    expect(html).toContain('<div id="app"></div>');
+    for (const path of ['/shared/mailbox-token', '/shared/message/message-token']) {
+      const response = await request(path, {}, null);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe(html);
+    }
+    for (const path of ['/vod/player.html', '/index.php', '/wp-admin/', '/shared/wp-probe', '/unknown']) {
+      expect((await request(path, {}, null)).status).toBe(404);
+    }
+  });
   it('matches the legacy UTF-8 digest and denies wrong or modified credentials', async () => {
     expect(await legacyPasswordMatches(password, hash, 'fixture-moe-salt')).toBe(true);
     expect(await legacyPasswordMatches(password, hash, 'new-salt')).toBe(false);
@@ -107,13 +187,17 @@ describe('MoeMail compatibility on migrated D1', () => {
   });
 
   it('guards scans before touching any binding and restricts stats to the Emperor', async () => {
+    const access = { headers: { Cookie: emperorCookie } };
+    const before = await (await request('/api/v2/security/stats', access, null)).json<{ blocked: number; paths: Record<string, number> }>();
     const unavailable = new Proxy({} as Env, { get() { throw new Error('Binding accessed'); } });
     for (const path of ['/vod/player.html', '/some/evil.php', '/wp-login', '/%76od/player.html']) {
       expect((await request(path, undefined, null, unavailable)).status).toBe(404);
     }
     expect((await request('/api/v2/security/stats', { headers: { Cookie: dukeCookie } }, null)).status).toBe(403);
     const response = await request('/api/v2/security/stats', { headers: { Cookie: emperorCookie } }, null);
-    expect(await response.json()).toMatchObject({ blocked: 4, paths: { vod: 2, wordpress: 1, php: 1 } });
+    expect(await response.json()).toMatchObject({ blocked: before.blocked + 4, paths: {
+      vod: before.paths.vod + 2, php: before.paths.php + 1, wordpress: before.paths.wordpress + 1,
+    } });
   });
 
   it('keeps v1 mailbox, details, metadata and share wire shapes', async () => {
@@ -153,7 +237,7 @@ describe('MoeMail compatibility on migrated D1', () => {
   });
 
   it('warms API key metadata and returns ETag 304 with zero D1 calls', async () => {
-    for (const path of ['/api/emails/' + box, '/api/emails/' + box + '/meta', '/api/v2/feed']) {
+    for (const path of ['/api/emails/' + box, '/api/emails/' + box + '/meta', '/api/v2/feed', '/api/v2/mailboxes']) {
       const initial = await request(path);
       expect(initial.status).toBe(200);
       const tag = initial.headers.get('ETag');
@@ -229,6 +313,50 @@ describe('v2 inbox and Worker events', () => {
   async function batch(emails: unknown[]) {
     return request('/api/v2/emails/batch', json('POST', { emails }));
   }
+
+  it('indexes only active owned boxes, excludes sent mail and invalidates at expiration', async () => {
+    const now = Date.now();
+    const path = '/api/v2/mailboxes';
+    const db = env.DB;
+    await db.batch([
+      db.prepare("INSERT INTO email VALUES ('index-live', ?, 'u1', ?, ?), ('index-expired', ?, 'u1', ?, ?), ('index-other', ?, 'u2', ?, ?)")
+        .bind('index-live@' + domain, now, now + 10_000, 'index-expired@' + domain, now, now - 1, 'index-other@' + domain, now, now + 60_000),
+      db.prepare("INSERT INTO message (id, emailId, subject, content, type, received_at, sent_at, otp_code, is_read) VALUES ('index-otp', 'index-live', '', '', 'received', ?, ?, '849217', 0), ('index-sent', 'index-live', '', '', 'sent', ?, ?, '999999', 0)")
+        .bind(now, now, now + 1, now + 1),
+    ]);
+    try {
+      const response = await request(path);
+      const tag = response.headers.get('ETag')!;
+      expect(tag).toMatch(new RegExp('^"' + (now + 10_000) + '\\.'));
+      const { mailboxes } = await response.json<{ mailboxes: { id: string }[] }>();
+      expect(mailboxes[0]).toEqual({ id: 'index-live', address: 'index-live@' + domain, createdAt: now, expiresAt: now + 10_000, isPermanent: false, unreadCount: 1, latestOtp: '849217' });
+      expect(mailboxes.find(item => item.id === box)).toMatchObject({ isPermanent: true });
+      expect(mailboxes.map(item => item.id)).not.toContain('index-expired');
+      expect(mailboxes.map(item => item.id)).not.toContain('index-other');
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 10_001);
+      try {
+        const expired = await request(path, { headers: { 'If-None-Match': tag } });
+        expect(expired.status).toBe(200);
+        expect(await expired.json()).not.toMatchObject({ mailboxes: expect.arrayContaining([expect.objectContaining({ id: 'index-live' })]) });
+      } finally { clock.mockRestore(); }
+    } finally { await db.prepare("DELETE FROM email WHERE id LIKE 'index-%'").run(); }
+  });
+
+  it('caps the latest active mailbox index at 500 entries', async () => {
+    const now = Date.now();
+    const db = env.DB;
+    await db.prepare(
+      "WITH RECURSIVE nums(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM nums WHERE n < 501) " +
+      "INSERT INTO email (id, address, userId, created_at, expires_at) " +
+      "SELECT 'cap-' || n, 'cap-' || n || '@' || ?, 'u1', ? + n, ? FROM nums",
+    ).bind(domain, now, now + 60_000).run();
+    try {
+      const { mailboxes } = await (await request('/api/v2/mailboxes')).json<{ mailboxes: { id: string }[] }>();
+      expect(mailboxes).toHaveLength(500);
+      expect(mailboxes[0].id).toBe('cap-501');
+      expect(mailboxes.at(-1)?.id).toBe('cap-2');
+    } finally { await db.prepare("DELETE FROM email WHERE id LIKE 'cap-%'").run(); }
+  });
 
   it('atomically creates up to 50 boxes and protects permanent boxes on batch deletion', async () => {
     const bulk = await batch(Array.from({ length: 50 }, (_, index) => entry('bulk-' + index, index ? 3_600_000 : 0)));

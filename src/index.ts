@@ -7,7 +7,7 @@ import { mail } from './routes/v1-mail';
 import { v2 } from './routes/v2-mail';
 import { webhooks } from './routes/webhooks';
 import { clientIp, pathBlocked, rateLimit } from './security';
-import { authenticate, login, logout, requireAccess } from './services/auth';
+import { authenticate, login, logout, requireAccess, session } from './services/auth';
 import { publicConfig, saveConfig } from './services/config';
 import { cleanup, receive } from './services/receive';
 import type { App, Env } from './types';
@@ -30,6 +30,7 @@ app.notFound(c => c.json({ error: 'Not found' }, 404));
 
 app.post('/api/auth/login', login);
 app.post('/api/auth/logout', logout);
+app.get('/api/auth/session', session);
 app.get('/api/config', authenticate, async c => c.json(await publicConfig(c)));
 app.post('/api/config', authenticate, c => { requireAccess(c, 'admin'); return saveConfig(c); });
 
@@ -47,7 +48,12 @@ app.get('/api/me', authenticate, () => fail(403, 'Permission denied'));
 
 function fetch(request: Request, env: Env, ctx: ExecutionContext) {
   if (pathBlocked(request)) return new Response(null, { status: 404 });
-  if (/^\/api(?:\/|$)/.test(new URL(request.url).pathname)) return app.fetch(request, env, ctx);
+  const url = new URL(request.url);
+  if (/^\/api(?:\/|$)/.test(url.pathname)) return app.fetch(request, env, ctx);
+  if (env.ASSETS && (request.method === 'GET' || request.method === 'HEAD') &&
+      (url.pathname === '/' || /^\/shared\/(?:message\/)?[A-Za-z0-9_-]+\/?$/.test(url.pathname))) {
+    return env.ASSETS.fetch(new Request(new URL('/index.html', url), request));
+  }
   return env.ASSETS?.fetch(request) ?? new Response(null, { status: 404 });
 }
 

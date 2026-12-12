@@ -4,20 +4,27 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "tsc --noEmit",
+    "check": "tsc --noEmit && tsc --noEmit -p web/tsconfig.json",
+    "pretest": "npm run build:web",
     "test": "vitest run",
-    "dev": "wrangler dev --config wrangler.example.jsonc",
+    "dev": "npm run build:web && wrangler dev --local --config wrangler.example.jsonc",
+    "dev:seed": "npm run build:web && node scripts/seed-local.mjs --serve",
+    "seed:local": "node scripts/seed-local.mjs",
+    "build": "npm run build:web && npm run build:dry",
+    "build:web": "vite build",
     "build:dry": "wrangler deploy --dry-run --config wrangler.example.jsonc --outdir dist"
   },
   "dependencies": {
     "hono": "4.13.26",
-    "postal-mime": "4.2.1"
+    "postal-mime": "4.2.1",
+    "preact": "11.3.0"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.11.3",
     "@cloudflare/workers-types": "5.20261210.1",
     "@types/node": "24.19.5",
     "typescript": "5.9.3",
+    "vite": "8.4.2",
     "vitest": "4.1.12",
     "wrangler": "4.173.1"
   }
