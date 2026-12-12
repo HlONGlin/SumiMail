@@ -125,13 +125,14 @@ function KeySettings() {
     void load(request.signal).catch(failure => { if (!request.signal.aborted) setError(errorText(failure)); });
     return () => request.abort();
   }, []);
-  async function mutate(path: string, data?: unknown) {
+  async function mutate(path: string, method: 'POST' | 'PATCH' | 'DELETE' = 'POST', data?: unknown, form?: HTMLFormElement) {
     setBusy(true);
     setError('');
     setSecret('');
     try {
-      const result = await api<{ key?: string }>(path, 'POST', data);
+      const result = await api<{ key?: string }>(path, method, data);
       setSecret(result.key ?? '');
+      form?.reset();
       await load();
     } catch (failure) { setError(errorText(failure)); }
     finally { setBusy(false); }
@@ -142,7 +143,7 @@ function KeySettings() {
       event.preventDefault();
       const form = event.currentTarget;
       const name = String(new FormData(form).get('name')).trim();
-      if (name) void mutate('/api-keys', { name });
+      if (name) void mutate('/api-keys', 'POST', { name }, form);
     }}><input name="name" placeholder="密钥名称" aria-label="密钥名称" required maxLength={128}/><button type="submit" disabled={busy}>新建密钥</button></form>
     {secret && <div class="secret"><p>请复制新密钥。关闭面板后无法再次查看。</p><code>{secret}</code><Copy value={secret} label="复制密钥" className="primary"/><button type="button" onClick={() => setSecret('')}>隐藏</button></div>}
     {error && <p class="error" role="alert">{error}</p>}
@@ -152,9 +153,14 @@ function KeySettings() {
       <button type="button" disabled={busy} onClick={() => {
         if (window.confirm('轮换「' + key.name + '」？旧密钥将失效。')) void mutate('/api-keys/' + segment(key.id) + '/rotate');
       }}>轮换</button>
-      <button type="button" class="danger" disabled={busy || !key.enabled} onClick={() => {
+      {key.enabled ? <button type="button" disabled={busy} onClick={() => {
         if (window.confirm('吊销「' + key.name + '」？')) void mutate('/api-keys/' + segment(key.id) + '/revoke');
-      }}>吊销</button>
+      }}>吊销</button> : <button type="button" disabled={busy} onClick={() => {
+        void mutate('/api-keys/' + segment(key.id), 'PATCH', { enabled: true });
+      }}>启用</button>}
+      <button type="button" class="danger" disabled={busy} onClick={() => {
+        if (window.confirm('永久删除密钥「' + key.name + '」？此操作不可恢复。')) void mutate('/api-keys/' + segment(key.id), 'DELETE');
+      }}>删除</button>
     </div>)}
   </section>;
 }

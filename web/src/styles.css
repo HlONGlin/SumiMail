@@ -172,6 +172,9 @@ button.otp-chip:hover:not(:disabled) { background: var(--accent); color: var(--a
 .letter-body { padding: 16px; min-height: 110px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75; }
 .letter-body.json { font: 12px/1.65 var(--mono); }
 .mail-frame { height: clamp(260px, 48vh, 600px); }
+.frame-wrap-raw { max-width: 100%; }
+.mail-frame-raw { background: #fff; height: clamp(420px, 64vh, 760px); }
+.mail-frame-raw.tall { height: clamp(720px, 85vh, 1200px); }
 .frame-wrap { position: relative; }
 .frame-measure { position: absolute; inset: 0 1px auto; visibility: hidden; display: flow-root; padding: 20px; font: 15px/1.65 system-ui; overflow-wrap: anywhere; }
 .frame-measure td, .frame-measure th { padding: 4px 8px; }

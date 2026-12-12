@@ -41,6 +41,8 @@ async function changeKey(c: Ctx, action: 'delete' | 'toggle' | 'rotate' | 'revok
   // Publish before the mutation. A cache hit seeing the marker revalidates against D1.
   if (stored.enabled && (action !== 'toggle' || !enabled)) {
     await c.env.SITE_CONFIG.put('revoked:key:' + digest, '1', { expirationTtl: 120 });
+  } else if (action === 'toggle' && enabled) {
+    await c.env.SITE_CONFIG.delete('revoked:key:' + digest);
   }
   const conditions = ' WHERE id = ? AND user_id = ? AND key = ? AND enabled = ? RETURNING id';
   const params = [id, owner, stored.key, stored.enabled];

@@ -4,10 +4,22 @@ import { lazyPanel } from './lazy';
 import { Copy, formatTime, fullDate } from './ui';
 
 const HtmlBody = lazyPanel(() => import('./html-body').then(module => module.HtmlBody));
-type View = 'plain' | 'html' | 'json';
+type View = 'plain' | 'raw' | 'html' | 'json';
+const VIEW_KEY = 'sumimail-reader-view';
 const modes: { id: View; label: string }[] = [
-  { id: 'plain', label: '纯净提炼' }, { id: 'html', label: 'HTML 安全沙箱' }, { id: 'json', label: 'v2 JSON' },
+  { id: 'plain', label: '纯净提炼' },
+  { id: 'raw', label: '完全原版' },
+  { id: 'html', label: '安全沙箱' },
+  { id: 'json', label: 'v2 JSON' },
 ];
+
+function savedView(): View {
+  try {
+    const value = localStorage.getItem(VIEW_KEY);
+    if (value === 'plain' || value === 'raw' || value === 'html' || value === 'json') return value;
+  } catch { /* ignore storage errors */ }
+  return 'plain';
+}
 
 export function OtpPlaque({ otp, verifyLink }: { otp: string | null; verifyLink: string | null }) {
   const link = verifyLink?.startsWith('https://') ? verifyLink : null;
@@ -23,10 +35,14 @@ export function OtpPlaque({ otp, verifyLink }: { otp: string | null; verifyLink:
 }
 
 export function Reader({ message, summary }: { message: MailDetail; summary?: FeedMessage }) {
-  const [mode, setMode] = useState<View>('plain');
+  const [mode, setMode] = useState<View>(savedView);
   const otp = summary?.otp ?? message.otp;
   const verifyLink = summary?.verifyLink ?? message.verifyLink;
   const text = message.content.trim();
+  function pickMode(next: View) {
+    setMode(next);
+    try { localStorage.setItem(VIEW_KEY, next); } catch { /* ignore */ }
+  }
   return <article class="letter">
     <header class="letter-head">
       <time dateTime={new Date(message.received_at).toISOString()}>{formatTime(message.received_at, fullDate)}</time>
@@ -35,12 +51,12 @@ export function Reader({ message, summary }: { message: MailDetail; summary?: Fe
     </header>
     <OtpPlaque otp={otp} verifyLink={verifyLink}/>
     <div class="segments" role="group" aria-label="邮件视图">
-      {modes.map(item => <button key={item.id} type="button" aria-pressed={mode === item.id} onClick={() => setMode(item.id)}>{item.label}</button>)}
+      {modes.map(item => <button key={item.id} type="button" aria-pressed={mode === item.id} onClick={() => pickMode(item.id)}>{item.label}</button>)}
     </div>
     {!!message.attachments?.length && <ul class="attachment-list" aria-label="附件">{message.attachments.map((file, index) => <li key={index}>⌑ {file.filename || '未命名附件'} · {file.mimeType} · {file.size} B</li>)}</ul>}
     {mode === 'plain' && (text || !message.html) && <div class="letter-body">{text || '此邮件没有正文。'}</div>}
-    {mode === 'html' && !message.html && <p class="letter-body">此邮件没有 HTML 正文。</p>}
-    {message.html && (mode === 'html' || (mode === 'plain' && !text)) && <HtmlBody html={message.html} plain={mode === 'plain'}/>}
+    {(mode === 'html' || mode === 'raw') && !message.html && <p class="letter-body">{text || '此邮件没有 HTML 正文。'}</p>}
+    {message.html && (mode === 'html' || mode === 'raw' || (mode === 'plain' && !text)) && <HtmlBody html={message.html} mode={mode === 'plain' ? 'plain' : mode}/>}
     {mode === 'json' && <pre class="letter-body json">{JSON.stringify({ ...summary, otp, verifyLink, message }, null, 2)}</pre>}
   </article>;
 }
