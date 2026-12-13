@@ -1,4 +1,5 @@
-import { api } from './api';
+import { api, segment, type Mailbox } from './api';
+import { protectedBox } from './box-fields';
 
 type OnBatch = (done: string[]) => void;
 type Notice = (message: string) => void;
@@ -18,7 +19,15 @@ async function runBatches(ids: string[], verb: string, send: (batch: string[]) =
   } finally { await refresh(true); }
 }
 
-export function removeBoxes(ids: string[], only: 'empty' | 'due' | undefined, done: OnBatch, notice: Notice, refresh: Refresh) {
+export async function removeBoxes(ids: string[], only: 'empty' | 'due' | undefined, done: OnBatch, notice: Notice, refresh: Refresh,
+  address?: string, box?: Mailbox) {
+  if (address) {
+    const warning = box && protectedBox(box) ? '此邮箱受保护。仍要删除 ' : '删除 ';
+    if (!window.confirm(warning + address + ' 及其中的邮件？')) return;
+    await api('/emails/' + segment(ids[0]), 'DELETE');
+    done(ids); notice('邮箱已删除。'); await refresh(true);
+    return;
+  }
   if (!window.confirm(`删除当前范围内的 ${ids.length} 个临时邮箱及其中的邮件？`)) return;
   return runBatches(ids, '删除', async batch => {
     const result = await api<{ deletedIds: string[] }>('/v2/emails/batch-delete', 'POST', { ids: batch, only });

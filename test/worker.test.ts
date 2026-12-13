@@ -1003,6 +1003,26 @@ describe('v2 inbox and Worker events', () => {
     } finally { await request('/api/emails/' + id, { method: 'DELETE' }); }
   });
 
+  it('moves selected received messages across owned boxes once, invalidates OTP and allows restore', async () => {
+    const path = '/api/v2/feed/batch-trash';
+    const boxes: string[] = [], ids: string[] = [];
+    try {
+      for (const prefix of ['multi-a', 'multi-b']) {
+        const { id } = await (await request('/api/emails/generate', json('POST', entry(prefix)))).json<{ id: string }>();
+        boxes.push(id);
+        expect(await inbound(prefix, 'Verification code: 123409')).not.toHaveBeenCalled();
+        ids.push((await env.DB.prepare('SELECT id FROM message WHERE emailId = ?').bind(id).first<string>('id'))!);
+      }
+      expect((await request(path, json('POST', { ids: [] }))).status).toBe(400);
+      expect((await request(path, json('POST', { ids: Array(51).fill(ids[0]) }))).status).toBe(400);
+      expect(await (await request(path, json('POST', { ids }, dukeCookie), null)).json()).toEqual({ moved: 0 });
+      expect(await (await request(path, json('POST', { ids: [...ids, ids[0]] }))).json()).toEqual({ moved: 2 });
+      expect(await (await request(path, json('POST', { ids }))).json()).toEqual({ moved: 0 });
+      for (const id of boxes) expect(await env.SITE_CONFIG.get('otp:box:' + id)).toBeNull();
+      for (const id of ids) expect((await request('/api/v2/trash/' + id + '/restore', { method: 'POST' })).status).toBe(200);
+    } finally { for (const id of boxes) await request('/api/emails/' + id, { method: 'DELETE' }); }
+  });
+
   it('purges explicitly and scopes bulk trash emptying to the authenticated owner', async () => {
     const { id } = await (await request('/api/emails/generate', json('POST', entry('phase5-purge')))).json<{ id: string }>();
     try {

@@ -2,9 +2,7 @@ import { fail } from '../http';
 import type { Env } from '../types';
 import { L1_MS } from './cache';
 import { RECEIVED } from './mailboxes';
-import { invalidateOtp } from './otp-cache';
-import { inboxHub } from './inbox-hub';
-import { boxVersion, publishVersion, userVersion } from './versions';
+import { messagesChanged } from './trash';
 
 type MatchType = 'sender' | 'domain' | 'subject';
 type Action = 'allow' | 'block';
@@ -141,14 +139,6 @@ export async function trashFiltered(env: Env, owner: string, rule: Omit<Rule, 'i
     env.DB.prepare('SELECT DISTINCT emailId FROM message' + condition).bind(owner, ...(rule.matchType === 'sender' ? [pattern] : [pattern, pattern])),
     env.DB.prepare('UPDATE message SET deleted_at = ?' + condition).bind(Date.now(), owner, ...(rule.matchType === 'sender' ? [pattern] : [pattern, pattern])),
   ]);
-  if (changed.meta.changes) {
-    const ids = affected.results.map(row => row.emailId);
-    for (let index = 0; index < ids.length; index += 20) {
-      const group = ids.slice(index, index + 20);
-      await Promise.all([publishVersion(env, group.map(boxVersion)), ...group.map(id => invalidateOtp(env, id))]);
-    }
-    await publishVersion(env, [userVersion(owner)]);
-    await inboxHub(env, owner)?.messagesChanged().catch(() => {});
-  }
+  if (changed.meta.changes) await messagesChanged(env, owner, affected.results.map(row => row.emailId));
   return changed.meta.changes;
 }

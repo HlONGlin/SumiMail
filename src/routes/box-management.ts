@@ -1,5 +1,5 @@
 import { Hono } from 'hono/tiny';
-import { fail, jsonObject } from '../http';
+import { batchIds, fail, jsonObject } from '../http';
 import { EXPIRIES } from '../services/config';
 import { createMailboxes, deleteMailboxes, ownedBox, PERMANENT } from '../services/mailboxes';
 import { invalidateOtp } from '../services/otp-cache';
@@ -9,12 +9,6 @@ import type { App, SqlValue } from '../types';
 export const boxManagement = new Hono<App>();
 const EXTEND_LIMIT = 366 * 86_400_000;
 const extendedExpiry = 'CASE WHEN expires_at >= ?1 OR ?2 = 0 THEN ?1 ELSE min(expires_at + ?2, ?1 - 1) END';
-
-function mailboxIds(ids: unknown) {
-  if (!Array.isArray(ids) || ids.length < 1 || ids.length > 50 ||
-      ids.some(id => typeof id !== 'string' || !id || id.length > 128)) fail(400, 'Provide between 1 and 50 mailbox ids');
-  return ids as string[];
-}
 
 function extension(value: unknown) {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > EXTEND_LIMIT) fail(400, 'Invalid extendMs');
@@ -72,7 +66,7 @@ boxManagement.patch('/emails/:emailId', async c => {
 
 boxManagement.post('/emails/batch-extend', async c => {
   const body = await jsonObject(c.req.raw);
-  const ids = [...new Set(mailboxIds(body.ids))];
+  const ids = [...new Set(batchIds(body.ids))];
   const extendMs = extension(body.permanent === true ? 0 : body.extendMs);
   const owner = c.get('principal').userId;
   const input = JSON.stringify(ids);
@@ -89,7 +83,7 @@ boxManagement.post('/emails/batch-extend', async c => {
 
 boxManagement.post('/emails/batch-delete', async c => {
   const body = await jsonObject(c.req.raw);
-  const ids = mailboxIds(body.ids);
+  const ids = batchIds(body.ids);
   const { forcePermanent, forceProtected, only } = body;
   if ([forcePermanent, forceProtected].some(value => value !== undefined && typeof value !== 'boolean')) fail(400, 'Invalid protection flag');
   if (only !== undefined && only !== 'empty' && only !== 'due') fail(400, 'Invalid cleanup filter');

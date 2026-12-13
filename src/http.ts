@@ -49,3 +49,9 @@ export function boundedInteger(value: string | undefined, fallback: number, min:
   }
   return number;
 }
+
+export function batchIds(ids: unknown) {
+  if (!Array.isArray(ids) || ids.length < 1 || ids.length > 50 ||
+      ids.some(id => typeof id !== 'string' || !id || id.length > 128)) fail(400, 'Provide between 1 and 50 ids');
+  return ids as string[];
+}

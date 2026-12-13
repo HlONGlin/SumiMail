@@ -147,7 +147,8 @@ npx wrangler deploy --config wrangler.production.jsonc
 | 邮箱索引 | `GET /api/v2/mailboxes` | 最多 500 个未过期邮箱，含未读数与最近验证码，支持 ETag |
 | 取码 | `GET /api/v2/otp/:emailId` 或 `/wait?timeout=25&after=0` | 时间为 Unix 毫秒，无匹配字段为 null |
 | 批量建箱 | `POST /api/v2/emails/batch` | 每次 1–50 项，原子执行 |
-| 批量删除 | `POST /api/v2/emails/batch-delete` | 永久箱需 `forcePermanent: true` |
+| 批量删除邮件 | `POST /api/v2/feed/batch-trash` | `ids` 每次 1–50 个邮件 ID，返回实际移入回收站的数量 `moved` |
+| 批量删除邮箱 | `POST /api/v2/emails/batch-delete` | 永久箱需 `forcePermanent: true` |
 | 实时通知 | `GET /api/v2/ws` | WebSocket 事件含 emailId、messageId、hasOtp |
 | 历史搜索 | `GET /api/v2/search?q=…` | 收件摘要与分页游标 |
 | 账号与管理 | `POST /api/v2/account/password`、`/api/v2/admin/*` | 站点管理要求 emperor 角色 |
@@ -192,6 +193,9 @@ python clients/sumimail.py download-eml '<邮箱 ID>' '<邮件 ID>' -o 'message.
 > 请改用 `Invoke-RestMethod` + `ConvertTo-Json`，或把 JSON 写文件后 `curl.exe -d "@body.json"`。
 
 ## 🗑️ 回收站与原文存储
+
+- 在收件瀑布或搜索结果右上角点「多选」，逐封勾选、Shift 连选或全选当前已加载结果。移入回收站不会删除邮箱，勾选也不会改变已读状态。
+- 工作台右上角可直接退出登录。
 
 - 删除邮件默认进回收站，最长保留 7 天；工作台撤销按钮保留 10 秒
 - 软删除后分享与取码排除该信，恢复后可重新读取

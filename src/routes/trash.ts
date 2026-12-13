@@ -1,5 +1,5 @@
 import { Hono } from 'hono/tiny';
-import { fail } from '../http';
+import { batchIds, fail, jsonObject } from '../http';
 import { ownedBox, page, pageFilter, RECEIVED } from '../services/mailboxes';
 import { DAY, messagesChanged, TRASH_RETENTION } from '../services/trash';
 import type { App } from '../types';
@@ -19,6 +19,16 @@ trash.get('/trash', async c => {
   return c.json({ messages: items.map(row => ({
     ...row, purgeAt: row.deletedAt + TRASH_RETENTION, remainingDays: Math.ceil((row.deletedAt + TRASH_RETENTION - now) / DAY),
   })), nextCursor });
+});
+
+trash.post('/feed/batch-trash', async c => {
+  const owner = c.get('principal').userId;
+  const ids = batchIds((await jsonObject(c.req.raw)).ids);
+  const { results } = await c.env.DB.prepare(`UPDATE message SET deleted_at = ? WHERE ${RECEIVED} AND ${owned}
+    AND id IN (SELECT value FROM json_each(?)) RETURNING emailId`)
+    .bind(Date.now(), owner, JSON.stringify(ids)).all<{ emailId: string }>();
+  if (results.length) await messagesChanged(c.env, owner, results.map(row => row.emailId));
+  return c.json({ moved: results.length });
 });
 
 trash.post('/trash/:messageId/restore', async c => {

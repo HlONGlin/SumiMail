@@ -4,7 +4,7 @@ import { Modal } from './ui';
 
 export function Command({ create, theme, toggleTheme, open, signOut, user, close }: {
   create: (count: number) => void; theme: string; toggleTheme: () => void;
-  open: (panel: 'assets' | 'settings' | 'trash' | 'shortcuts', page?: string) => void; signOut: () => void; user: Profile; close: () => void;
+  open: (panel: 'assets' | 'batch' | 'settings' | 'trash' | 'shortcuts', page?: string) => void; signOut: () => void; user: Profile; close: () => void;
 }) {
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
@@ -16,7 +16,8 @@ export function Command({ create, theme, toggleTheme, open, signOut, user, close
     { label: '速建邮箱', hint: '1 箱', run: () => create(1) },
     { label: '批量建 10 箱', hint: '10 箱', run: () => create(10) },
     { label: '切换深浅色', hint: theme === 'dark' ? '素宣白' : '玄曜墨', run: () => { toggleTheme(); close(); } },
-    { label: '打开资产表', hint: '邮箱管理 批量删除 续期 转永久 复制地址', run: () => open('assets') },
+    { label: '批量删除邮件', hint: '多选 移入回收站', run: () => open('batch') },
+    { label: '打开资产表', hint: '邮箱管理 批量删除邮箱 续期 转永久 复制地址', run: () => open('assets') },
     settings('通知推送', 'Telegram TG Bot / Webhook / 提示音'),
     settings('反垃圾规则', '拉黑 黑名单 白名单'),
     ...(admin || user.roles.some(role => role.name === 'duke') ? [settings('API 密钥', 'Key')] : []),
