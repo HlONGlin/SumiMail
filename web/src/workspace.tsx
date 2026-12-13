@@ -291,7 +291,8 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
           inbox.setRead(active.id, isRead); await inbox.refresh(true);
         }} deleted={() => removeMessage(active)} previous={activeIndex > 0 ? () => navigate(-1) : undefined}
           next={activeIndex + 1 < messages.length ? () => navigate(1) : undefined} fullscreen={fullscreen}
-          toggleFullscreen={() => setFullscreen(value => !value)} remove={() => removeOne(active.emailId, active.email)} locked={busy}/> : <p class="empty reader-empty">选择一封邮件查看正文。</p>}
+          toggleFullscreen={() => setFullscreen(value => !value)} remove={() => removeOne(active.emailId, active.email)}
+          changed={() => inbox.refresh(true)} locked={busy}/> : <p class="empty reader-empty">选择一封邮件查看正文。</p>}
       </section>
     </main>
     {overlay === 'assets' && <Assets boxes={inbox.boxes} selected={checked} toggle={toggle} selectMany={selectMany} busy={busy} notice={notice} problem={problem}

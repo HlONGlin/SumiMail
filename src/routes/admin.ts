@@ -83,7 +83,10 @@ admin.delete('/users/:id', async c => {
   return c.json({ success: true });
 });
 
-admin.post('/cleanup', async c => c.json({ deleted: await cleanup(c.env, c.executionCtx, Date.now(), true) }));
+admin.post('/cleanup', async c => {
+  const result = await cleanup(c.env, c.executionCtx, Date.now(), true);
+  return c.json(c.req.query('details') === '1' ? result : { deleted: result.expiredMailboxes });
+});
 
 admin.get('/overview', async c => {
   const totals = await c.env.DB.prepare(`SELECT (SELECT count(*) FROM user) users,

@@ -34,6 +34,7 @@ export interface ApiKey { id: string; name: string; enabled: boolean; expiresAt:
 export interface Webhook { enabled: boolean; url: string }
 export interface SecurityStats {
   scope: string; blocked: number; paths: Record<string, number>; rateLimited: Record<string, number>;
+  spamBlocked: number;
 }
 
 export class ApiError extends Error {

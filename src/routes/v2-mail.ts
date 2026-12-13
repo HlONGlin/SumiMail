@@ -11,6 +11,7 @@ import { securityStats } from '../security';
 import { trash } from './trash';
 import { mailAssets } from './mail-assets';
 import { boxManagement } from './box-management';
+import { filters } from './filters';
 import type { App, Env, OtpSummary } from '../types';
 
 const v2 = new Hono<App>();
@@ -18,6 +19,7 @@ v2.use('*', async (c, next) => { requireAccess(c, 'email'); await next(); });
 v2.route('/', trash);
 v2.route('/', mailAssets);
 v2.route('/', boxManagement);
+v2.route('/', filters);
 
 interface FeedRow {
   id: string; emailId: string; email: string; from: string | null; subject: string;

@@ -10,6 +10,7 @@ import { GITHUB_CALLBACK } from '../src/services/github';
 import { cacheDelete, cacheGet, cachePut, L1_MS } from '../src/services/cache';
 import { PERMANENT } from '../src/services/mailboxes';
 import { boxOtp, publishOtp } from '../src/services/otp-cache';
+import { runBot } from '../src/services/telegram-bot';
 import type { Env } from '../src/types';
 
 declare global {
@@ -130,6 +131,320 @@ beforeAll(async () => {
   await env.SITE_CONFIG.put('TURNSTILE_SITE_KEY', 'public-turnstile-fixture');
   emperorCookie = await login('holi');
   dukeCookie = await login('ri');
+});
+
+describe('Phase 6 mail filters and Telegram', () => {
+  const filters = '/api/v2/filters';
+  const settings = '/api/v2/notifications';
+  const hook = settings + '/telegram/webhook';
+  const testBot = '123450:' + 'b'.repeat(32);
+  const testChat = '123450';
+  const secret = 'S'.repeat(43);
+  function session(path: string, method = 'GET', data?: unknown, cookie = emperorCookie) {
+    return request(path, data === undefined ? { method, headers: { Cookie: cookie } } : json(method, data, cookie), null);
+  }
+  async function rule(input: object, cookie = emperorCookie) {
+    const response = await session(filters, 'POST', input, cookie);
+    expect(response.status).toBe(201);
+    return response.json<{ rule: { id: string; pattern: string }; moved: number }>();
+  }
+  async function email(from: string, subject: string, body = 'plain body', bindings: Env = env) {
+    const to = 'legacy@' + domain;
+    let streamed = false;
+    const setReject = vi.fn();
+    const raw = new TextEncoder().encode('From: ' + from + '\r\nTo: ' + to + '\r\nSubject: ' + subject + '\r\n\r\n' + body);
+    const incoming = { from, to, rawSize: raw.byteLength, setReject, get raw() { streamed = true; return new Blob([raw]).stream(); } };
+    const ctx = createExecutionContext();
+    await worker.email(incoming as unknown as ForwardableEmailMessage, bindings, ctx);
+    await waitOnExecutionContext(ctx);
+    return { streamed, setReject };
+  }
+  async function settingsRow(owner: string, bot = testBot) {
+    await env.DB.prepare("INSERT INTO user_notification(user_id, telegram_enabled, telegram_chat_id, telegram_bot_token, telegram_webhook_secret, telegram_webhook_active) VALUES (?,1,?,?,?,1)")
+      .bind(owner, testChat, bot, secret).run();
+  }
+  function update(owner: string, payload: object, header = secret) {
+    return request('/api/v2/telegram/webhook/' + owner, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': header }, body: JSON.stringify(payload),
+    }, null);
+  }
+  type TelegramMessage = { text: string; parse_mode?: string; reply_markup?: { inline_keyboard: { text: string; callback_data?: string; url?: string }[][] } };
+  function telegramMock() {
+    const calls: { method: string; body: TelegramMessage & Record<string, unknown> }[] = [];
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      expect(String(url)).toMatch(/^https:\/\/api\.telegram\.org\/bot/);
+      const method = String(url).split('/').at(-1)!;
+      const body = JSON.parse(String(init?.body));
+      for (const button of (body.reply_markup?.inline_keyboard ?? []).flat()) {
+        if (button.callback_data !== undefined) expect(new TextEncoder().encode(button.callback_data).length).toBeLessThanOrEqual(64);
+      }
+      calls.push({ method, body });
+      return Response.json({ ok: true });
+    });
+    return { calls, fetch, last: () => calls.filter(call => call.method === 'sendMessage').at(-1)?.body };
+  }
+
+  it('blocks envelope rules on warm KV before MIME, R2 or mail writes, with white-list priority and global authorization', async () => {
+    const global = await rule({ scope: 'global', action: 'block', matchType: 'domain', pattern: ' @Examples.ORG ' });
+    const allow = await rule({ action: 'allow', matchType: 'sender', pattern: 'Friend@examples.org' });
+    const sender = await rule({ action: 'block', matchType: 'sender', pattern: 'robot@single.example' });
+    const db = env.DB;
+    const prepare = vi.fn((sql: string) => db.prepare(sql));
+    const put = vi.fn();
+    try {
+      expect(global.rule.pattern).toBe('examples.org');
+      expect((await session(filters + '?scope=global', 'GET', undefined, dukeCookie)).status).toBe(403);
+      expect((await session(filters, 'POST', { scope: 'global', action: 'allow', matchType: 'domain', pattern: 'example.org' }, dukeCookie)).status).toBe(403);
+      expect((await session(filters + '/' + sender.rule.id, 'DELETE', undefined, dukeCookie)).status).toBe(404);
+      expect((await session(filters, 'POST', { scope: 'global', action: 'block', matchType: 'domain', pattern: '@EXAMPLES.ORG' })).status).toBe(409);
+      expect(await env.SITE_CONFIG.get('filter:global', 'json')).toEqual([expect.objectContaining({ id: global.rule.id })]);
+      for (const address of ['bad@examples.org', 'robot@single.example']) {
+        const blocked = await email(address, 'Unused', '', {
+          ...env, DB: { prepare } as unknown as D1Database, MAIL_ASSETS: { put } as unknown as R2Bucket,
+        });
+        expect(blocked.streamed).toBe(false);
+        expect(blocked.setReject).toHaveBeenCalledWith('Sender rejected by filter');
+      }
+      expect(prepare.mock.calls.map(([sql]) => sql)).toEqual([
+        expect.stringContaining('FROM email'), expect.stringContaining('UPDATE mail_filter_rule'),
+        expect.stringContaining('FROM email'), expect.stringContaining('UPDATE mail_filter_rule'),
+      ]);
+      expect(put).not.toHaveBeenCalled();
+      const accepted = await email('FRIEND@examples.org', 'whitelisted envelope');
+      expect(accepted.streamed).toBe(true);
+      expect(accepted.setReject).not.toHaveBeenCalled();
+      expect(await (await session(filters + '?scope=global')).json()).toMatchObject({ rules: [expect.objectContaining({ hitCount: 1 })] });
+    } finally {
+      await session(filters + '/' + global.rule.id + '?scope=global', 'DELETE');
+      await session(filters + '/' + allow.rule.id, 'DELETE');
+      await session(filters + '/' + sender.rule.id, 'DELETE');
+      await db.prepare("DELETE FROM message WHERE subject = 'whitelisted envelope'").run();
+    }
+  });
+
+  it('evaluates subject rules and moves only the current account matching old mail to trash', async () => {
+    const subject = await rule({ action: 'block', matchType: 'subject', pattern: 'Limited Deal' });
+    const title = await rule({ action: 'allow', matchType: 'subject', pattern: 'invoice' });
+    const block = await rule({ action: 'block', matchType: 'domain', pattern: '@promo.example' });
+    let history: Awaited<ReturnType<typeof rule>> | undefined;
+    try {
+      const denied = await email('sender@other.example', 'LIMITED DEAL today');
+      expect(denied.streamed).toBe(true);
+      expect(denied.setReject).toHaveBeenCalledOnce();
+      expect((await email('sender@promo.example', 'Invoice')).setReject).not.toHaveBeenCalled();
+      expect((await email('old@history.example', 'Past Verification', 'Verification code: 754312')).setReject).not.toHaveBeenCalled();
+      const tag = (await request('/api/v2/feed')).headers.get('ETag')!;
+      history = await rule({ action: 'block', matchType: 'domain', pattern: '@History.EXAMPLE', trashExisting: true });
+      expect(history.moved).toBe(1);
+      expect((await request('/api/v2/feed', { headers: { 'If-None-Match': tag } })).status).toBe(200);
+      expect(await (await request('/api/v2/search?q=Past%20Verification')).json()).toMatchObject({ total: 0 });
+      expect(await (await session('/api/v2/trash')).json()).toMatchObject({ messages: [expect.objectContaining({ subject: 'Past Verification' })] });
+      expect(await env.SITE_CONFIG.get(boxOtp(box))).toBeNull();
+    } finally {
+      for (const item of [subject, title, block, history]) if (item) await session(filters + '/' + item.rule.id, 'DELETE');
+      await env.DB.prepare("DELETE FROM message WHERE subject IN ('Past Verification', 'Invoice')").run();
+    }
+  });
+
+  it('registers webhook and command menu, hides secrets, and disables the webhook', async () => {
+    const tg = telegramMock();
+    try {
+      const saved = { telegramEnabled: true, telegramChatId: testChat, telegramBotToken: testBot, telegramMode: 'all', telegramAlertEnabled: true };
+      expect((await session(settings, 'POST', saved)).status).toBe(200);
+      expect((await session(settings, 'POST', saved, dukeCookie)).status).toBe(403);
+      expect((await session(hook, 'POST')).status).toBe(200);
+      expect(tg.calls.map(({ method }) => method)).toEqual(['setMyCommands', 'setWebhook']);
+      const registration = tg.calls[1].body;
+      expect(registration).toMatchObject({ url: origin + '/api/v2/telegram/webhook/u1', allowed_updates: ['message', 'callback_query'] });
+      expect(registration.secret_token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      const state = await (await session(settings)).text();
+      expect(JSON.parse(state)).toMatchObject({ telegramWebhookActive: true, telegramMode: 'all', telegramAlertEnabled: true });
+      expect(state).not.toContain(testBot);
+      expect(state).not.toContain(String(registration.secret_token));
+      expect((await session(settings, 'POST', { ...saved, telegramChatId: '999' })).status).toBe(400);
+      expect((await session(hook, 'DELETE')).status).toBe(200);
+      expect(tg.calls.at(-1)?.method).toBe('deleteWebhook');
+      expect(await (await session(settings)).json()).toMatchObject({ telegramWebhookActive: false });
+    } finally {
+      tg.fetch.mockRestore();
+      await env.DB.prepare("DELETE FROM user_notification WHERE user_id = 'u1'").run();
+    }
+  });
+
+  it('checks secret and chat, deduplicates inbound updates, and supports mailbox, reader, trash and filter commands', async () => {
+    await settingsRow('u1');
+    const tg = telegramMock();
+    let serial = 7100;
+    const cmd = async (text: string, updateId = ++serial) => {
+      const res = await update('u1', { update_id: updateId, message: { text, chat: { id: Number(testChat) } } });
+      expect(await res.json()).toEqual({ ok: true });
+      return tg.last();
+    };
+    const click = async (name: string) => {
+      const button = tg.last()?.reply_markup?.inline_keyboard.flat().find(item => item.text.includes(name));
+      expect(button?.callback_data, name).toBeTruthy();
+      await update('u1', { update_id: ++serial, callback_query: { id: 'cb-' + serial, data: button?.callback_data, message: { chat: { id: Number(testChat) } } } });
+      expect(tg.calls.some(call => call.method === 'answerCallbackQuery' && call.body.callback_query_id === 'cb-' + serial)).toBe(true);
+      return tg.last();
+    };
+    try {
+      for (const [owner, header, id] of [['u1', 'T'.repeat(43), Number(testChat)], ['u1', secret, 999], ['absent', secret, Number(testChat)]] as const) {
+        expect(await (await update(owner, { update_id: ++serial, message: { text: '/start', chat: { id } } }, header)).json()).toEqual({ ok: true });
+      }
+      expect(tg.calls).toHaveLength(0);
+      expect((await cmd('/start'))?.reply_markup?.inline_keyboard.flat()).toHaveLength(9);
+      await click('选域建箱');
+      await click(domain);
+      expect((await click('1 小时'))?.text).toMatch(/<code>.+@/);
+      expect((await cmd('/new ' + domain + ' 1d phase6bot'))?.text).toContain('phase6bot@');
+      const after = tg.calls.length;
+      await cmd('/new ' + domain + ' 1d phase6bot', serial);
+      expect(tg.calls).toHaveLength(after);
+      expect((await cmd('/batch 2 ' + domain + ' 1h'))?.text.match(/<code>/g)).toHaveLength(2);
+      expect((await cmd('/list'))?.text).toContain('phase6bot@');
+      expect((await cmd('/find phase6bot'))?.text).toContain('phase6bot@');
+      expect((await cmd('/note phase6bot a <b>note</b>'))?.text).toContain('&lt;b&gt;note&lt;/b&gt;');
+      expect((await cmd('/share phase6bot'))?.text).toContain(origin + '/shared/');
+      expect((await email('sender@phase6.example', '<i>Phase 6 & mail</i>', 'Verification code: 568321')).setReject).not.toHaveBeenCalled();
+      expect(tg.last()).toMatchObject({ parse_mode: 'HTML', text: expect.stringContaining('&lt;i&gt;Phase 6 &amp; mail&lt;/i&gt;') });
+      expect((await cmd('/otp phase 6'))?.text).toContain('568321');
+      expect((await cmd('/inbox 1'))?.text).toContain('Phase 6 &amp; mail');
+      expect((await click('Phase 6'))?.text).toContain('568321');
+      expect((await click('移入回收站'))?.text).toContain('将这封');
+      expect((await click('确认'))?.text).toContain('已移入回收站');
+      expect((await cmd('/trash'))?.text).toContain('7 天');
+      expect((await click('Phase 6'))?.text).toContain('已恢复');
+      expect((await cmd('/block @phase6.example'))?.text).toContain('规则已添加');
+      expect((await cmd('/blocksub <b>bad</b>'))?.text).toContain('&lt;b&gt;bad&lt;/b&gt;');
+      expect((await cmd('/allow safe@phase6.example'))?.text).toContain('规则已添加');
+      expect((await cmd('/rules'))?.text).toContain('safe@phase6.example');
+      expect((await click('删除 safe@phase6.example'))?.text).not.toContain('safe@phase6.example');
+    } finally {
+      tg.fetch.mockRestore();
+      const { rules } = await (await session(filters)).json<{ rules: { id: string }[] }>();
+      for (const item of rules) await session(filters + '/' + item.id, 'DELETE');
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM user_notification WHERE user_id = 'u1'"),
+        env.DB.prepare("DELETE FROM message WHERE subject = '<i>Phase 6 & mail</i>'"),
+        env.DB.prepare("DELETE FROM email WHERE userId = 'u1' AND id <> ? AND created_at > ?").bind(box, Date.now() - 60_000),
+      ]);
+    }
+  });
+
+  it('enforces current emperor role for Telegram operations and never exposes API key values', async () => {
+    await settingsRow('u1');
+    await settingsRow('u2', '123451:' + 'b'.repeat(32));
+    const tg = telegramMock();
+    let serial = 7750;
+    const action = (owner: string, id: string, callback_data?: string) => update(owner, {
+      update_id: ++serial, callback_query: { id, data: callback_data, message: { chat: { id: Number(testChat) } } },
+    });
+    try {
+      for (const [command, text] of [['stats', '垃圾拦截'], ['cleanup', '清理过期'], ['keys', 'legacy'], ['domains', domain], ['export 1', '@' + domain]]) {
+        for (const owner of ['u2', 'u1']) {
+          expect((await update(owner, { update_id: ++serial, message: { text: '/' + command, chat: { id: Number(testChat) } } })).status).toBe(200);
+          expect(tg.last()?.text).toContain(owner === 'u2' ? '仅限 emperor' : text);
+          expect(tg.last()?.text).not.toContain(oldKey);
+        }
+      }
+      await update('u1', { update_id: ++serial, message: { text: '/keys', chat: { id: Number(testChat) } } });
+      const revoke = tg.last()?.reply_markup?.inline_keyboard.flat().find(button => button.text === '吊销 legacy')?.callback_data;
+      expect(revoke).toBeTruthy();
+      await update('u2', { update_id: ++serial, callback_query: { id: 'foreign', data: revoke, message: { chat: { id: Number(testChat) } } } });
+      expect(tg.last()?.text).toContain('按钮已过期');
+      expect(await env.DB.prepare("SELECT enabled FROM api_keys WHERE id = 'old-key'").first('enabled')).toBe(1);
+      await env.DB.prepare("INSERT INTO api_keys(id,user_id,name,key,enabled) VALUES('phase6-revoke','u1','phase6-only','mk_phase6_revocation_fixture',1)").run();
+      await update('u1', { update_id: ++serial, message: { text: '/keys', chat: { id: Number(testChat) } } });
+      const testKey = tg.last()?.reply_markup?.inline_keyboard.flat().find(button => button.text === '吊销 phase6-only')?.callback_data;
+      expect(testKey).toBeTruthy();
+      await action('u1', 'revoke', testKey);
+      const confirmation = tg.last()?.reply_markup?.inline_keyboard.flat().find(button => button.text === '确认')?.callback_data;
+      expect(confirmation).toBeTruthy();
+      await action('u1', 'revoke-confirmed', confirmation);
+      expect(await env.DB.prepare("SELECT enabled FROM api_keys WHERE id = 'phase6-revoke'").first('enabled')).toBe(0);
+      await action('u1', 'replayed-confirmation', confirmation);
+      expect(tg.last()?.text).toContain('按钮已过期');
+      await update('u1', { update_id: ++serial, message: { text: '/cleanup', chat: { id: Number(testChat) } } });
+      await action('u1', 'clean-confirmed', tg.last()?.reply_markup?.inline_keyboard.flat().find(button => button.text === '确认')?.callback_data);
+      expect(tg.last()?.text).toContain('R2 对象键');
+    } finally {
+      tg.fetch.mockRestore();
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM user_notification WHERE user_id IN ('u1', 'u2')"),
+        env.DB.prepare("DELETE FROM api_keys WHERE id = 'phase6-revoke'"),
+      ]);
+    }
+  });
+
+  it('returns every address from a full batch even with a long receiving domain', async () => {
+    const tg = telegramMock();
+    const domainName = [62, 62, 62, 62].map(length => 'x'.repeat(length)).join('.');
+    const emails = Array.from({ length: 20 }, (_, index) => ({ id: String(index), email: `box-${index}@${domainName}` }));
+    const call = vi.fn(async () => ({ emails }));
+    try {
+      await runBot({ env, principal: { kind: 'session', userId: 'u1', roles: ['emperor'], expiresAt: Infinity }, origin,
+        bot: testBot, chat: testChat, call: call as unknown as Parameters<typeof runBot>[0]['call'] }, ['batch', '20', domainName, '1h']);
+      expect(call).toHaveBeenCalledOnce();
+      expect(tg.calls.length).toBeGreaterThan(1);
+      expect(tg.calls.every(({ body }) => body.text.length <= 3500)).toBe(true);
+      expect(tg.calls.flatMap(({ body }) => [...body.text.matchAll(/<code>([^<]+)<\/code>/g)].map(match => match[1])))
+        .toEqual(emails.map(({ email }) => email));
+    } finally {
+      tg.fetch.mockRestore();
+    }
+  });
+
+  it('applies push modes and forces whitelist mail through smart and OTP modes', async () => {
+    await settingsRow('u1');
+    const tg = telegramMock();
+    const white = await rule({ action: 'allow', matchType: 'sender', pattern: 'verified@mode.example' });
+    try {
+      const temporary = await env.DB.prepare("INSERT INTO email(id,address,userId,created_at,expires_at) VALUES('phase6-mode',?,'u1',?,?) RETURNING id")
+        .bind('phase6-mode@' + domain, Date.now(), Date.now() + 60_000).first();
+      expect(temporary).toBeTruthy();
+      for (const [mode, from, favorite, sent] of [
+        ['smart', 'normal@mode.example', 0, false], ['smart', 'normal@mode.example', 1, true],
+        ['otp', 'normal@mode.example', 1, false], ['otp', 'verified@mode.example', 0, true],
+        ['all', 'normal@mode.example', 0, true], ['off', 'verified@mode.example', 1, false],
+      ] as const) {
+        await env.DB.batch([
+          env.DB.prepare("UPDATE user_notification SET telegram_mode = ? WHERE user_id = 'u1'").bind(mode),
+          env.DB.prepare("UPDATE email SET favorite = ? WHERE id = 'phase6-mode'").bind(favorite),
+        ]);
+        const to = 'phase6-mode@' + domain;
+        const raw = new TextEncoder().encode('From: ' + from + '\r\nTo: ' + to + '\r\nSubject: Mode sample\r\n\r\nNo code.');
+        const ctx = createExecutionContext();
+        const before = tg.calls.length;
+        await worker.email({ to, from, rawSize: raw.byteLength, raw: new Blob([raw]).stream(), setReject: vi.fn() } as unknown as ForwardableEmailMessage, env, ctx);
+        await waitOnExecutionContext(ctx);
+        expect(tg.calls.length - before).toBe(sent ? 1 : 0);
+      }
+    } finally {
+      tg.fetch.mockRestore();
+      await session(filters + '/' + white.rule.id, 'DELETE');
+      await env.DB.batch([env.DB.prepare("DELETE FROM user_notification WHERE user_id = 'u1'"), env.DB.prepare("DELETE FROM email WHERE id = 'phase6-mode'")]);
+    }
+  });
+
+  it('alerts opted-in emperors at the isolate threshold and honors the cooldown', async () => {
+    const db = env.DB;
+    await settingsRow('u1');
+    await settingsRow('u2', '123451:' + 'b'.repeat(32));
+    await db.prepare('UPDATE user_notification SET telegram_alert_enabled = 1').run();
+    const tg = telegramMock();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Math.floor(Date.now() / 60_000) * 60_000 + 60_000);
+    try {
+      for (let index = 0; index < 110; index++) {
+        expect((await request('/vod/alert-count', {}, null)).status).toBe(404);
+      }
+      expect(tg.calls.filter(item => item.method === 'sendMessage')).toHaveLength(1);
+      expect(tg.last()?.text).toContain('100 次');
+    } finally {
+      clock.mockRestore();
+      tg.fetch.mockRestore();
+      await db.prepare("DELETE FROM user_notification WHERE user_id IN ('u1', 'u2')").run();
+    }
+  });
 });
 
 describe('MoeMail compatibility on migrated D1', () => {
@@ -883,6 +1198,7 @@ describe('v2 inbox and Worker events', () => {
     expect((await request(path, json('POST', { telegramEnabled: true, telegramChatId: '-1234', telegramBotToken, webhookSecret }, emperorCookie), null)).status).toBe(200);
     expect(await (await request(path, cookie, null)).json()).toEqual({
       telegramEnabled: true, telegramChatId: '-1234', telegramTokenSet: true, webhookSigned: true,
+      telegramMode: 'smart', telegramWebhookActive: false, telegramAlertEnabled: false,
     });
     expect((await request('/api/webhook', json('POST', { enabled: true, url: hook }, emperorCookie), null)).status).toBe(200);
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ ok: true }));

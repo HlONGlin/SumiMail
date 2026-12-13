@@ -8,15 +8,17 @@ export const originalKey = (id: string) => 'orig/' + id + '.eml';
 export const attachmentKey = (id: string, i: number) => 'att/' + id + '/' + i;
 
 export async function collectAssets(env: Env) {
-  if (!env.MAIL_ASSETS) return;
+  if (!env.MAIL_ASSETS) return 0;
   const { results } = await env.DB.prepare('SELECT message_id id, attachment_count count FROM mail_asset_gc ORDER BY message_id LIMIT 100')
     .all<{ id: string; count: number }>();
-  if (!results.length) return;
-  await env.MAIL_ASSETS.delete(results.flatMap(({ id, count }) => [
+  if (!results.length) return 0;
+  const keys = results.flatMap(({ id, count }) => [
     originalKey(id), ...Array.from({ length: count }, (_, i) => attachmentKey(id, i)),
-  ]));
+  ]);
+  await env.MAIL_ASSETS.delete(keys);
   await env.DB.prepare('DELETE FROM mail_asset_gc WHERE message_id IN (SELECT value FROM json_each(?))')
     .bind(JSON.stringify(results.map(row => row.id))).run();
+  return keys.length;
 }
 
 const cleanHeader = (value: string | null) => (value ?? '').replace(/[\x00-\x1F\x7F]+/g, ' ').trim();

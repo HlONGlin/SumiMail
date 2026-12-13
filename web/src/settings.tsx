@@ -5,6 +5,7 @@ import { desktopEnabled, soundKey } from './desktop-preference';
 import { prepareSound } from './mail-sound';
 import { ConfigSettings, ShieldSettings, UserSettings } from './admin-settings';
 import { Copy, formatTime, fullDate, Modal } from './ui';
+import { FilterSettings } from './filter-settings';
 
 export function Settings({ account, close, configChanged, signOut }: {
   account: Account; close: () => void; configChanged: () => Promise<void>; signOut: () => void;
@@ -17,7 +18,8 @@ export function Settings({ account, close, configChanged, signOut }: {
   const panels = [
     { title: '账户安全', content: () => <AccountSettings account={account} changed={configChanged} signOut={signOut}/> },
     ...(canUseKeys ? [{ title: 'API 密钥', content: () => <KeySettings/> }] : []),
-    { title: '通知推送', content: () => <><DesktopSettings/>{canHook && <><WebhookSettings/><PushSettings/></>}</> },
+    { title: '通知推送', content: () => <><DesktopSettings/>{canHook && <><WebhookSettings/><PushSettings admin={admin}/></>}</> },
+    ...(canHook ? [{ title: '反垃圾规则', content: () => <FilterSettings admin={admin}/> }] : []),
     ...(admin ? [
       { title: '用户管理', content: () => <UserSettings self={account.user.id}/> },
       { title: '站点配置', content: () => <ConfigSettings changed={configChanged}/> },
@@ -81,8 +83,9 @@ function DesktopSettings() {
     }}/>新信提示音</label>{error && <p role="alert" class="error">{error}</p>}</section>;
 }
 
-interface PushConfig { webhookSigned: boolean; telegramEnabled: boolean; telegramChatId: string; telegramTokenSet: boolean }
-function PushSettings() {
+interface PushConfig { webhookSigned: boolean; telegramEnabled: boolean; telegramChatId: string; telegramTokenSet: boolean;
+  telegramMode: string; telegramWebhookActive: boolean; telegramAlertEnabled: boolean }
+function PushSettings({ admin }: { admin: boolean }) {
   const [config, setConfig] = useState<PushConfig>();
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
@@ -101,6 +104,7 @@ function PushSettings() {
       void run(async () => {
         await api('/v2/notifications', 'POST', {
           telegramEnabled: fields.has('telegramEnabled'), telegramChatId: String(fields.get('telegramChatId')).trim(),
+          telegramMode: fields.get('telegramMode'), telegramAlertEnabled: admin ? fields.has('telegramAlertEnabled') : undefined,
           webhookSecret: fields.has('clearWebhook') ? null : secret || undefined,
           telegramBotToken: fields.has('clearTelegram') ? null : bot || undefined,
         });
@@ -109,7 +113,12 @@ function PushSettings() {
     }}>
       <label>Webhook 签名密钥<input name="webhookSecret" type="password" maxLength={512} autocomplete="new-password" placeholder={config.webhookSigned ? '已设置，留空保留' : '可选'}/></label>
       {config.webhookSigned && <label class="check"><input type="checkbox" name="clearWebhook"/>清空 Webhook 签名密钥</label>}
-      <label class="check"><input name="telegramEnabled" type="checkbox" defaultChecked={config.telegramEnabled}/>启用 Telegram 验证码推送</label>
+      <label class="check"><input name="telegramEnabled" type="checkbox" defaultChecked={config.telegramEnabled}/>启用 Telegram 来信推送</label>
+      <label>Telegram 推送策略<select name="telegramMode" defaultValue={config.telegramMode}>
+        <option value="smart">智能推荐：验证码 + 永久/收藏箱</option><option value="otp">仅验证码</option>
+        <option value="all">全部来信</option><option value="off">暂停推送</option>
+      </select></label>
+      {admin && <label class="check"><input name="telegramAlertEnabled" type="checkbox" defaultChecked={config.telegramAlertEnabled}/>接收安全盾异常告警</label>}
       <label>Telegram Chat ID<input name="telegramChatId" defaultValue={config.telegramChatId} maxLength={21}/></label>
       <label>Telegram Bot Token<input name="telegramBotToken" type="password" maxLength={121} autocomplete="new-password" placeholder={config.telegramTokenSet ? '已设置，留空保留' : 'Bot Token'}/></label>
       {config.telegramTokenSet && <label class="check"><input type="checkbox" name="clearTelegram"/>清空 Bot Token</label>}
@@ -118,6 +127,18 @@ function PushSettings() {
           await api('/v2/notifications/telegram/test', 'POST');
         }, 'Telegram 测试已送达。')}>发送 Telegram 测试</button></div>
     </form>}
+    {config && <section>
+      <div class="inline between"><h3>Telegram 双向控制台</h3><span class="role-badge">{config.telegramWebhookActive ? 'Webhook 已激活' : 'Webhook 未激活'}</span></div>
+      <p class="muted">先保存 Chat ID 与 Bot Token。激活需使用 HTTPS，且会替换该 Bot 的 Webhook。在群组中，群成员可操作此账号的邮件和邮箱。</p>
+      <div class="inline">
+        <button type="button" disabled={busy || config.telegramWebhookActive || !config.telegramTokenSet || !config.telegramChatId} onClick={() => void run(async () => {
+          await api('/v2/notifications/telegram/webhook', 'POST'); await load();
+        }, '双向控制台已激活。')}>一键激活 TG 双向控制台</button>
+        <button type="button" disabled={busy || !config.telegramWebhookActive} onClick={() => void run(async () => {
+          await api('/v2/notifications/telegram/webhook', 'DELETE'); await load();
+        }, '双向 Webhook 已停用。')}>停用双向 Webhook</button>
+      </div>
+    </section>}
     {status && <p role="status">{status}</p>}{error && <p role="alert" class="error">{error}</p>}
   </section>;
 }

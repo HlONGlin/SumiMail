@@ -176,11 +176,11 @@ export function ShieldSettings() {
     finally { if (!signal?.aborted) setBusy(false); }
   }
   useEffect(() => { const request = new AbortController(); void load(request.signal); return () => request.abort(); }, []);
-  const paths: Record<string, string> = { vod: 'VOD', php: 'PHP', wordpress: 'WordPress', probes: '探测', malformed: '异常路径', ip: 'IP 限流', key: 'Key 限流', login: '登录限流' };
+  const paths: Record<string, string> = { vod: 'VOD', php: 'PHP', wordpress: 'WordPress', probes: '探测', malformed: '异常路径', ip: 'IP 限流', key: 'Key 限流', login: '登录限流', telegram: 'Telegram 限流' };
   return <section><div class="inline between"><h3>边缘安全盾</h3><button type="button" disabled={busy} onClick={() => void load()}>刷新统计</button></div>
     {stats && <><dl class="shield">{Object.entries({ '用户总数': stats.users, '活跃邮箱': stats.activeMailboxes, '永久邮箱': stats.permanentMailboxes, '总收信数': stats.receivedMessages }).map(([name, count]) =>
       <div key={name}><dt>{name}</dt><dd>{count}</dd></div>)}</dl>
-      <p class="muted">实时模式 {stats.realtimeMode} · 当前 Worker 实例已拦截 {stats.blocked} 次</p>
+      <p class="muted">实时模式 {stats.realtimeMode} · 当前实例路径拦截 {stats.blocked} 次 · 垃圾邮件拦截 {stats.spamBlocked} 封</p>
       <dl class="shield">{Object.entries({ ...stats.paths, ...stats.rateLimited }).map(([name, count]) => <div key={name}><dt>{paths[name] ?? name}</dt><dd>{count}</dd></div>)}</dl>
     </>}{error && <p class="error" role="alert">{error}</p>}
   </section>;

@@ -1,12 +1,31 @@
 import { sign, sha256Hex } from './crypto';
 import type { Ctx, Env } from './types';
 import { CACHE_PATH } from './services/cache';
+import { telegramAlerts } from './services/telegram-api';
 
 const WINDOW = 60_000;
 const MAX_BUCKETS = 20_000;
 const limits = new Map<string, { window: number; current: number; previous: number }>();
-const counters = { blocked: 0, paths: { vod: 0, php: 0, wordpress: 0, probes: 0, malformed: 0 }, rateLimited: { ip: 0, key: 0, login: 0 } };
+const counters = { blocked: 0, spamBlocked: 0, paths: { vod: 0, php: 0, wordpress: 0, probes: 0, malformed: 0 }, rateLimited: { ip: 0, key: 0, login: 0, telegram: 0 } };
 let prunedAt = -1;
+let alertWindow = -1;
+let alertEvents = 0;
+let nextAlert = 0;
+
+function securityAlert(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>) {
+  const now = Date.now();
+  const window = Math.floor(now / WINDOW);
+  if (window !== alertWindow) { alertWindow = window; alertEvents = 0; }
+  if (++alertEvents < 100 || now < nextAlert) return;
+  nextAlert = now + 15 * WINDOW;
+  ctx.waitUntil(telegramAlerts(env, '🛡 SumiMail 安全盾：单个边缘实例一分钟内拦截或限流达到 ' +
+    alertEvents + ' 次。').catch(() => {}));
+}
+
+export function recordSpam(env: Env, ctx: ExecutionContext) {
+  counters.spamBlocked++;
+  securityAlert(env, ctx);
+}
 
 function record(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>, ip: string, category: string, status: number) {
   const dataset = env.SECURITY_LOG;
@@ -34,6 +53,7 @@ export function pathBlocked(request: Request, env: Env, ctx: ExecutionContext): 
     counters.blocked++;
     counters.paths[reason]++;
     record(env, ctx, request.headers.get('CF-Connecting-IP') ?? 'local', reason, 404);
+    securityAlert(env, ctx);
   }
   return reason !== null;
 }
@@ -42,7 +62,7 @@ export function clientIp(c: Ctx): string {
   return c.req.header('CF-Connecting-IP') ?? 'local';
 }
 
-export function rateLimit(c: Ctx, kind: 'ip' | 'key' | 'login', identity: string, limit: number): boolean {
+export function rateLimit(c: Ctx, kind: keyof typeof counters.rateLimited, identity: string, limit: number): boolean {
   const now = Date.now();
   const window = Math.floor(now / WINDOW);
   if (window !== prunedAt) {
@@ -67,6 +87,7 @@ export function rateLimit(c: Ctx, kind: 'ip' | 'key' | 'login', identity: string
   }
   counters.rateLimited[kind]++;
   record(c.env, c.executionCtx, clientIp(c), 'rate-' + kind, 429);
+  securityAlert(c.env, c.executionCtx);
   c.header('Retry-After', String(Math.ceil((remaining + WINDOW) / 1000)));
   return false;
 }

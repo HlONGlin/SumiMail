@@ -9,6 +9,7 @@ import { privateShares, publicShares } from './routes/shares';
 import { mail } from './routes/v1-mail';
 import { v2 } from './routes/v2-mail';
 import { webhooks } from './routes/webhooks';
+import { telegramPrincipal, telegramWebhook } from './routes/telegram';
 import { clientIp, pathBlocked, rateLimit } from './security';
 import { authenticate, login, logout, requireAccess, session } from './services/auth';
 import { publicConfig, saveConfig } from './services/config';
@@ -56,9 +57,29 @@ app.use('/api/api-keys/*', authenticate);
 app.route('/api/api-keys', keys);
 app.get('/api/me', authenticate, () => fail(403, 'Permission denied'));
 
+// This router is reachable only after the Telegram webhook has verified its secret and chat.
+const telegramActions = new Hono<App>({ strict: false });
+telegramActions.use('*', async (c, next) => {
+  const principal = telegramPrincipal(c.req.raw);
+  if (!principal) fail(403, 'Permission denied');
+  c.set('principal', principal);
+  await next();
+});
+telegramActions.onError((error, c) => error instanceof HTTPException
+  ? c.json({ error: error.message }, error.status)
+  : c.json({ error: 'Operation failed' }, 500));
+telegramActions.get('/api/config', async c => c.json(await publicConfig(c)));
+telegramActions.route('/api/emails', privateShares);
+telegramActions.route('/api/emails', mail);
+telegramActions.route('/api/v2/admin', admin);
+telegramActions.route('/api/v2', v2);
+telegramActions.route('/api/api-keys', keys);
+const telegramIngress = new Hono<App>().route('/api/v2/telegram', telegramWebhook(telegramActions));
+
 function fetch(request: Request, env: Env, ctx: ExecutionContext) {
   if (pathBlocked(request, env, ctx)) return new Response(null, { status: 404 });
   const url = new URL(request.url);
+  if (request.method === 'POST' && /^\/api\/v2\/telegram\/webhook\/[^/]+\/?$/.test(url.pathname)) return telegramIngress.fetch(request, env, ctx);
   if (/^\/api(?:\/|$)/.test(url.pathname)) return app.fetch(request, env, ctx);
   if (env.ASSETS && (request.method === 'GET' || request.method === 'HEAD') &&
       (url.pathname === '/' || /^\/shared\/(?:message\/)?[A-Za-z0-9_-]+\/?$/.test(url.pathname))) {

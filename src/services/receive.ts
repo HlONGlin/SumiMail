@@ -9,6 +9,8 @@ import { notify } from './notifications';
 import type { WebhookMessage } from './webhook';
 import { attachmentKey, ATTACHMENT_LIMIT, collectAssets, MAX_ATTACHMENTS, originalKey } from './mail-assets';
 import { TRASH_RETENTION } from './trash';
+import { activeRules, countBlocked, filterDecision, type Rule } from './filters';
+import { recordSpam } from '../security';
 
 const MAX_RAW_SIZE = 4 * 1024 * 1024;
 
@@ -20,14 +22,24 @@ async function background(tasks: Promise<unknown>[]) {
 export async function receive(message: ForwardableEmailMessage, env: Env, ctx: ExecutionContext) {
   if (message.rawSize > MAX_RAW_SIZE) return message.setReject('Message exceeds the supported size');
   const receivedAt = Date.now();
-  const box = await env.DB.prepare('SELECT ' + EMAIL_COLUMNS + ' FROM email WHERE lower(address) = lower(?) AND expires_at > ? ORDER BY created_at, id LIMIT 1')
-    .bind(message.to, receivedAt).first<EmailRow>();
+  const box = await env.DB.prepare('SELECT ' + EMAIL_COLUMNS + ', favorite FROM email WHERE lower(address) = lower(?) AND expires_at > ? ORDER BY created_at, id LIMIT 1')
+    .bind(message.to, receivedAt).first<EmailRow & { favorite: number }>();
   if (!box) return message.setReject('Mailbox is unavailable');
+  const rules = await activeRules(env, box.userId);
+  function reject(rule: Rule) {
+    message.setReject('Sender rejected by filter');
+    recordSpam(env, ctx);
+    ctx.waitUntil(countBlocked(env, rule).catch(() => console.error('Filter counter update failed')));
+  }
+  const envelope = filterDecision(rules, message.from);
+  if (envelope.block) return reject(envelope.block);
   const bucket = env.MAIL_ASSETS;
   const raw = bucket ? await new Response(message.raw).arrayBuffer() : null;
   if (raw && raw.byteLength > MAX_RAW_SIZE) return message.setReject('Message exceeds the supported size');
   const parsed = await PostalMime.parse(raw ?? message.raw, { maxNestingDepth: 32, maxHeadersSize: 64 * 1024 });
   const subject = (parsed.subject || '(无主题)').slice(0, 4096);
+  const decision = envelope.whitelisted ? envelope : filterDecision(rules, message.from, subject);
+  if (decision.block) return reject(decision.block);
   const content = (parsed.text ?? '').slice(0, 120_000);
   const html = (parsed.html ?? '').slice(0, 120_000);
   const { otp, verifyLink } = extractOtp({ from: message.from, subject, text: content, html });
@@ -86,22 +98,35 @@ export async function receive(message: ForwardableEmailMessage, env: Env, ctx: E
       emailId: box.id, messageId, fromAddress: message.from, toAddress: box.address,
       subject, content, html, receivedAt: new Date(receivedAt).toISOString(),
     };
-    tasks.push(notify(env, box.userId, payload, summary.otp));
+    tasks.push(notify(env, box.userId, payload, summary.otp, summary.verifyLink,
+      !!box.favorite || result.expiresAt >= PERMANENT, decision.whitelisted));
   }
   ctx.waitUntil(background(tasks));
 }
 
-export async function cleanup(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>, now = Date.now(), all = false): Promise<number> {
+export async function cleanup(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>, now = Date.now(), all = false) {
   let deleted = 0;
   do {
     const count = await cleanupBatch(env, ctx, now);
     deleted += count;
     if (count < 100) break;
   } while (all);
-  await env.DB.prepare('DELETE FROM message WHERE id IN (SELECT id FROM message WHERE deleted_at <= ? ORDER BY deleted_at LIMIT 500)')
-    .bind(now - TRASH_RETENTION).run();
-  await collectAssets(env);
-  return deleted;
+  let trashMessages = 0;
+  let assetObjects = 0;
+  do {
+    const { meta } = await env.DB.prepare('DELETE FROM message WHERE id IN (SELECT id FROM message WHERE deleted_at <= ? ORDER BY deleted_at LIMIT 500)')
+      .bind(now - TRASH_RETENTION).run();
+    trashMessages += meta.changes;
+    if (meta.changes < 500) break;
+  } while (all);
+  do {
+    const count = await collectAssets(env);
+    assetObjects += count;
+    if (!count) break;
+  } while (all);
+  await env.DB.batch(['telegram_action', 'telegram_update'].map(table => env.DB.prepare('DELETE FROM ' + table +
+    ' WHERE rowid IN (SELECT rowid FROM ' + table + ' WHERE expires_at <= ? ORDER BY expires_at LIMIT 2000)').bind(now)));
+  return { expiredMailboxes: deleted, trashMessages, assetObjects };
 }
 
 async function cleanupBatch(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>, now: number) {

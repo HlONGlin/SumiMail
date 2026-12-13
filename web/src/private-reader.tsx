@@ -4,16 +4,19 @@ import { Reader } from './reader';
 import { lazyPanel } from './lazy';
 
 const ShareResult = lazyPanel(() => import('./share-tools').then(module => module.ShareResult));
+const ReaderFilters = lazyPanel(() => import('./reader-filters').then(module => module.ReaderFilters));
 
-export function PrivateReader({ selection, update, deleted, remove, locked, previous, next, fullscreen, toggleFullscreen }: {
+export function PrivateReader({ selection, update, deleted, remove, locked, previous, next, fullscreen, toggleFullscreen, changed }: {
   selection: FeedMessage; update: (isRead: boolean) => Promise<void>; deleted: () => void; remove: () => void; locked: boolean;
   previous?: () => void; next?: () => void; fullscreen: boolean; toggleFullscreen: () => void;
+  changed: () => Promise<void>;
 }) {
   const [message, setMessage] = useState<MailDetail>();
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
   const [share, setShare] = useState<{ url: string; copied: boolean }>();
   const [reload, setReload] = useState(0);
+  const [filters, setFilters] = useState(false);
   const { emailId, id } = selection;
   useEffect(() => {
     const request = new AbortController();
@@ -47,6 +50,8 @@ export function PrivateReader({ selection, update, deleted, remove, locked, prev
       <button type="button" disabled={pending || !message} onClick={() => shareLink(true)}>分享邮箱</button>
       <button type="button" class="danger" disabled={locked || pending || !message} onClick={deleted}>移入回收站</button>
       <button type="button" class="danger" disabled={locked || pending} onClick={remove}>删除邮箱</button>
+      <button type="button" aria-expanded={filters} disabled={!message?.from_address} onClick={() => setFilters(!filters)}>反垃圾</button>
+      {filters && message?.from_address && <ReaderFilters from={message.from_address} changed={changed}/>}
     </div>
     {share && <ShareResult {...share}/>}
     {error && <div class="notice error" role="alert">{error}{!message && <button type="button" onClick={() => { setError(''); setReload(value => value + 1); }}>重试</button>}</div>}

@@ -33,8 +33,8 @@ GitHub 登录先按旧 account 表的 provider 和 providerAccountId 查找原�
 
 ## D1 迁移
 
-- 空库按顺序应用 `0000` 至 `0003_sumimail_v3_power_features.sql`。已运行 Phase 4 的 SumiMail 库只需应用 `0003`。
-- 从 MoeMail Drizzle 0018 迁移时，先在数据库副本上验证 `0001` 至 `0003`。生产配置使用 `migrations/000[1-9]_*.sql`，由 Wrangler 记录已执行的增量迁移。若旧库已应用 MoeMail Drizzle 0019，收藏、置顶和回收站列与 `0003` 重叠，应先在副本核对迁移历史与实际列，再制定数据迁移。
+- 空库按顺序应用 `0000` 至 `0004_sumimail_antispam_tg.sql`。已运行 Phase 5 的 SumiMail 库应用 `0004`。
+- 从 MoeMail Drizzle 0018 迁移时，先在数据库副本上验证 `0001` 至 `0004`。生产配置使用 `migrations/000[1-9]_*.sql`，由 Wrangler 记录已执行的增量迁移。若旧库已应用 MoeMail Drizzle 0019，收藏、置顶和回收站列与 `0003` 重叠，应先在副本核对迁移历史与实际列，再制定数据迁移。
 - 墨邮继续读取原 D1 表和 KV 配置。API Key 的 expiry 使用旧库 Unix 秒，邮箱、邮件和分享使用旧库毫秒。新 Key 延续 mk_ 前缀，数据库仅保存带 sha256: 标记的摘要。
 
 ## HTTP API
@@ -58,7 +58,13 @@ GitHub 登录先按旧 account 表的 provider 和 providerAccountId 查找原�
 | 批量已读与邮箱属性 | POST /api/v2/feed/mark-all-read、PATCH /api/v2/emails/:id | 标记名下活跃箱的收信、更新备注和延期或转永久 |
 | 账号与管理 | POST /api/v2/account/password、/api/v2/admin/users、/api/v2/admin/overview、/api/v2/admin/cleanup | 自助设密使用登录会话，站点管理要求 emperor |
 
-Webhook 沿用 /api/webhook 和 /api/webhook/test 的请求结构及 new_message 通知格式。回调限用公共 HTTPS 域名，禁止重定向。设置签名后，接收方用原始 JSON 请求体和共享密钥计算 HMAC-SHA256，将小写十六进制结果与 `X-SumiMail-Signature` 中 `sha256=` 后的值作恒时比较。Telegram 只向配置的 Chat ID 推送新收到的验证码。签名密钥和 Bot Token 只在保存请求中提交。
+Webhook 沿用 /api/webhook 和 /api/webhook/test 的请求结构及 new_message 通知格式。回调限用公共 HTTPS 域名，禁止重定向。设置签名后，接收方用原始 JSON 请求体和共享密钥计算 HMAC-SHA256，将小写十六进制结果与 `X-SumiMail-Signature` 中 `sha256=` 后的值作恒时比较。签名密钥和 Bot Token 只在保存请求中提交。
+
+### 反垃圾与 Telegram 双向控制台
+
+管理中心的「反垃圾规则」支持精确发件人、精确域名和主题关键词。个人与全站规则合并判断，白名单优先。配置主题白名单时，候选黑名单邮件需要先读取主题。已缓存的发件人或域名拦截只查询一次 D1 确认收件箱，命中次数在后台更新。变更会刷新 KV 与当前实例缓存，跨地区传播取决于 KV。勾选清理旧信时，匹配邮件移入当前账号的回收站。
+
+在「通知推送」保存 Bot Token 和 Chat ID，选择智能、仅验证码、全部或暂停。开启推送后，白名单邮件会通过智能和仅验证码模式。管理员可另选安全盾异常告警。使用 HTTPS 站点激活双向 Webhook，并在 Telegram 私聊发送 `/start`。建议使用专用 Bot 和私聊 Chat ID。群组的成员可操作绑到该群的 SumiMail 账号。激活会替换该 Bot 的现有 Webhook。更换 Bot Token 或 Chat ID 前，先停用双向 Webhook。命令菜单列出邮箱、回收站与反垃圾操作，运维命令由 Worker 实时校验角色。
 
 管理中心可设置注册开关、默认有效期和公告。账号密码公开注册默认关闭，启用 Turnstile 时注册和登录都校验挑战。管理中心修改密码或角色后，原会话需要重新登录，自助改密会为当前浏览器换发会话。
 
