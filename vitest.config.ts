@@ -11,6 +11,7 @@ export default defineConfig({
         AUTH_SECRET: 'fixture-moe-salt',
         SESSION_SECRET: 'fixture-session-secret-for-integration-tests',
         REALTIME_MODE: 'do',
+        SITE_ORIGIN: 'https://sumimail.example.org',
       },
     },
   }))],

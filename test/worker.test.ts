@@ -418,6 +418,12 @@ describe('Phase 6 mail filters and Telegram', () => {
         await worker.email({ to, from, rawSize: raw.byteLength, raw: new Blob([raw]).stream(), setReject: vi.fn() } as unknown as ForwardableEmailMessage, env, ctx);
         await waitOnExecutionContext(ctx);
         expect(tg.calls.length - before).toBe(sent ? 1 : 0);
+        if (sent) {
+          const button = tg.last()?.reply_markup?.inline_keyboard.flat().find(item => item.text.includes('打开原件'));
+          expect(button?.url).toMatch(/^https:\/\/sumimail\.example\.org\/#original\/phase6-mode\/[a-f0-9-]+$/);
+          const id = button!.url!.split('/').at(-1);
+          expect((await session('/api/emails/phase6-mode/' + id + '?view=reader')).status).toBe(200);
+        }
       }
     } finally {
       tg.fetch.mockRestore();
@@ -1097,6 +1103,9 @@ describe('v2 inbox and Worker events', () => {
     expect(mark.status).toBe(200);
     const filtered = await (await request(url)).json<{ messages: { id: string }[] }>();
     expect(filtered.messages.some(message => message.id === messages[0].id)).toBe(false);
+    const unread = await request('/api/v2/emails/' + box + '/messages/' + messages[0].id + '/read', json('PATCH', { isRead: false }));
+    expect(unread.status).toBe(200);
+    expect((await (await request(url)).json<{ messages: unknown[] }>()).messages).toContainEqual(expect.objectContaining({ id: messages[0].id, isRead: false }));
   });
 
   it('wakes a long wait and broadcasts to an owned WebSocket', async () => {
@@ -1216,6 +1225,8 @@ describe('v2 inbox and Worker events', () => {
       expect(JSON.parse(body)).toMatchObject({ toAddress: 'Legacy@' + domain, subject: 'GitHub security code' });
       const telegram = fetchMock.mock.calls.find(([url]) => url === telegramEndpoint)!;
       expect(JSON.parse(String(telegram[1]?.body))).toMatchObject({ chat_id: '-1234', text: expect.stringContaining('640921') });
+      const push = JSON.parse(String(telegram[1]?.body));
+      expect(push.reply_markup.inline_keyboard.flat()).toContainEqual(expect.objectContaining({ url: expect.stringContaining(origin + '/#original/') }));
       expect((await request(path + '/telegram/test', json('POST', {}, emperorCookie), null)).status).toBe(200);
       expect(fetchMock.mock.calls.filter(([url]) => url === telegramEndpoint)).toHaveLength(2);
     } finally {

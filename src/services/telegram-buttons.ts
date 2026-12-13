@@ -27,7 +27,7 @@ export async function telegramAction(env: Env, owner: string, id: string, once =
   return payload ? JSON.parse(payload) as Target : null;
 }
 
-export function mailButtons(id: string, box: string, link: string | null, expanded = false): Item[][] {
+export function mailButtons(id: string, box: string, link: string | null, origin?: string, expanded = false): Item[][] {
   const rows: Item[][] = [
     expanded ? [['📌 邮箱转永久', ['permanent', box]]] : [['📄 展开正文', ['mail', box, id]], ['📌 邮箱转永久', ['permanent', box]]],
     [['🗑 移入回收站', ['confirm', 'trash-mail', box, id]]],
@@ -36,5 +36,10 @@ export function mailButtons(id: string, box: string, link: string | null, expand
   try {
     if (link && link.length < 2048 && new URL(link).protocol === 'https:') rows.unshift([['🔗 打开验证链接', { url: link }]]);
   } catch { /* Historic messages can contain malformed links. */ }
+  try {
+    if (origin && new URL(origin).protocol === 'https:') {
+      rows.unshift([['📨 打开原件', { url: new URL(origin).origin + '/#original/' + encodeURIComponent(box) + '/' + encodeURIComponent(id) }]]);
+    }
+  } catch { /* Invalid site configuration must not suppress the notification. */ }
   return rows;
 }

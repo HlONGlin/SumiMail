@@ -124,7 +124,7 @@ export async function runBot(session: TelegramSession, target: Target, confirmed
         const head = code(box.address) + '\n' + html(detail.from_address) + '\n<b>' + html(detail.subject) + '</b>\n' +
           (detail.otp ? '验证码 ' + code(detail.otp) + '\n' : '');
         const offset = Math.max(0, Math.trunc(Number(target[3]) || 0));
-        const rows = mailButtons(b, a, detail.verifyLink, true);
+        const rows = mailButtons(b, a, detail.verifyLink, env.SITE_ORIGIN || origin, true);
         const nav: Row = [];
         if (offset) nav.push(['‹ 上段', ['mail', a, b, String(Math.max(0, offset - 2300))]]);
         if (body.length > offset + 2300) nav.push(['下段 ›', ['mail', a, b, String(offset + 2300)]]);

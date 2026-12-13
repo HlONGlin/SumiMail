@@ -39,7 +39,7 @@ export async function notify(env: Env, owner: string, message: WebhookMessage, o
 async function push(env: Env, owner: string, settings: NotificationRow, message: WebhookMessage, otp: string | null, link: string | null) {
   const text = [html(message.fromAddress), code(message.toAddress), '<b>' + html(message.subject) + '</b>', otp ? '验证码 ' + code(otp) : '']
     .filter(Boolean).join('\n');
-  const rows = mailButtons(message.messageId, message.emailId, link);
+  const rows = mailButtons(message.messageId, message.emailId, link, env.SITE_ORIGIN);
   const buttons = await keyboard(env, owner, settings.telegram_webhook_active === 1 ? rows : rows.filter(row => row.every(([, value]) => !Array.isArray(value))));
   if (!await sendTelegram(settings.telegram_bot_token!, settings.telegram_chat_id, text, buttons)) console.error('Telegram delivery failed');
 }

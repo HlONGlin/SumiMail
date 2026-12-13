@@ -35,8 +35,8 @@ export function OtpPlaque({ otp, verifyLinks }: { otp: string | null; verifyLink
   </div>;
 }
 
-export function Reader({ message, summary, downloadBase }: { message: MailDetail; summary?: FeedMessage; downloadBase?: string }) {
-  const [mode, setMode] = useState<View>(savedView);
+export function Reader({ message, summary, downloadBase, original }: { original?: boolean; message: MailDetail; summary?: FeedMessage; downloadBase?: string }) {
+  const [mode, setMode] = useState<View>(original ? 'raw' : savedView);
   const otp = summary?.otp ?? message.otp;
   const verifyLink = summary?.verifyLink ?? message.verifyLink;
   const links = [...new Set([...(verifyLink ? [verifyLink] : []), ...(message.verifyLinks ?? [])])].slice(0, 3);
@@ -44,24 +44,12 @@ export function Reader({ message, summary, downloadBase }: { message: MailDetail
   const [copied, setCopied] = useState('');
   async function plainText() {
     if (text || !message.html) return text;
-    const { safeMailHtml } = await import('./mail-html');
+    const { safeMailHtml } = await import('./html-body');
     return safeMailHtml(message.html).textContent ?? '';
-  }
-  async function print() {
-    const content = await plainText();
-    const body = document.createElement('article');
-    body.className = 'print-letter';
-    const title = document.createElement('h1');
-    title.textContent = message.subject || '无主题';
-    const paragraphs = document.createElement('p');
-    paragraphs.textContent = content;
-    body.append(title, paragraphs);
-    document.body.append(body);
-    try { window.print(); } finally { body.remove(); }
   }
   function pickMode(next: View) {
     setMode(next);
-    try { localStorage.setItem(VIEW_KEY, next); } catch { /* ignore */ }
+    try { if (!original) localStorage.setItem(VIEW_KEY, next); } catch { /* ignore */ }
   }
   return <article class="letter">
     <header class="letter-head">
@@ -72,7 +60,7 @@ export function Reader({ message, summary, downloadBase }: { message: MailDetail
     <OtpPlaque otp={otp} verifyLinks={links}/>
     {downloadBase && <div class="inline reader-actions">
       <button type="button" onClick={() => { void plainText().then(copyText).then(() => setCopied('✓ 已复制全文'), () => setCopied('复制失败')); }}>{copied || '复制全文'}</button>
-      <button type="button" onClick={() => void print()}>打印</button>
+      <button type="button" onClick={() => void import('./print').then(async module => module.printLetter(message.subject, await plainText()))}>打印</button>
       <a class="button" href={downloadBase + '/original'} download>下载 .eml</a>
     </div>}
     <div class="segments" role="group" aria-label="邮件视图">

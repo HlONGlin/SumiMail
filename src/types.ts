@@ -9,6 +9,7 @@ export interface Env {
   SECURITY_LOG?: AnalyticsEngineDataset;
   INBOX_HUB?: DurableObjectNamespace<InboxHub>;
   REALTIME_MODE?: 'do' | 'etag';
+  SITE_ORIGIN?: string;
   AUTH_SECRET?: string;
   AUTH_GITHUB_ID?: string;
   AUTH_GITHUB_SECRET?: string;

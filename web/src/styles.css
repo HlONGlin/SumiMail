@@ -140,6 +140,8 @@ label { display: grid; gap: 5px; }
 .mail-meta .recipient { color: var(--accent); }
 .mail-select strong, .sender, .recipient { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .mail-select strong { font-size: 13px; }
+.mail-row:not(.unread) .mail-select strong { color: var(--muted); font-weight: 450; }
+.mail-row.unread .mail-select strong::before { content: ''; display: inline-block; vertical-align: 2px; margin-right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--good); }
 .mail-select .sender { font-size: 11px; color: var(--muted); font-weight: 450; }
 button.otp-chip { min-height: 24px; padding: 2px 7px; background: var(--accent-soft); color: var(--accent); border-color: var(--accent-line); font: 700 11px var(--mono); }
 button.otp-chip:hover:not(:disabled) { background: var(--accent); color: var(--accent-ink); }

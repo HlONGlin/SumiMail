@@ -34,6 +34,7 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
   const [activeId, setActiveId] = useState('');
   const [mobileReader, setMobileReader] = useState(false);
   const settingsPage = useRef('');
+  function openSettings() { settingsPage.current = ''; setOverlay('settings'); }
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [createCount, setCreateCount] = useState(1);
   const [returnToAssets, setReturnToAssets] = useState(false);
@@ -43,6 +44,7 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
   const [fullscreen, setFullscreen] = useState(false);
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
+  const marking = useRef(new Set<string>()).current;
   const search = useRef<HTMLInputElement>(null);
   const reader = useRef<HTMLElement>(null);
   const feedList = useRef<HTMLDivElement>(null);
@@ -182,6 +184,15 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
       await extendBoxes(ids, extendMs, done => selectMany(done, false), setNotice, inbox.refresh);
     });
   }
+  function mark(message: FeedMessage, isRead: boolean) {
+    if (message.isRead === isRead || marking.has(message.id)) return;
+    marking.add(message.id);
+    void api('/v2/emails/' + segment(message.emailId) + '/messages/' + segment(message.id) + '/read', 'PATCH', { isRead }).then(() => {
+      inbox.setRead(message.id, isRead);
+      history.setRead(message.id, isRead);
+      void inbox.refresh();
+    }, error => setProblem(errorText(error))).finally(() => marking.delete(message.id));
+  }
   function removeMessage(message: FeedMessage) {
     if (busy) return;
     void action(async () => {
@@ -219,7 +230,7 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
   const info = problem || history.error || inbox.error || notice;
 
   if (!canUseMail) return <div class="workspace"><header class="simple-top"><Brand/><div class="inline">
-    <button type="button" onClick={() => { settingsPage.current = ''; setOverlay('settings'); }}>设置与管理中心</button><ThemeButton theme={theme} toggle={toggleTheme}/></div></header>
+    <button type="button" onClick={openSettings}>设置与管理中心</button><ThemeButton theme={theme} toggle={toggleTheme}/></div></header>
     {account.siteNotice && <div class="site-notice">{account.siteNotice}</div>}
     <main class="empty">当前角色尚无收件权限。{account.adminContact && <p>联系管理员 · {account.adminContact}</p>}</main>
     {overlay === 'settings' && <Settings initial={settingsPage.current} account={account} close={() => setOverlay(null)} configChanged={reloadSession} signOut={signOut}/>}
@@ -236,7 +247,7 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
       </div>
       <nav aria-label="工作台操作"><button type="button" onClick={() => setOverlay('assets')}>资产表{checked.size ? ` (${checked.size})` : ''}</button>
         <button type="button" onClick={() => setOverlay('trash')}>回收站</button>
-        <button type="button" onClick={() => { settingsPage.current = ''; setOverlay('settings'); }}>设置/密钥</button><ThemeButton theme={theme} toggle={toggleTheme}/>
+        <button type="button" onClick={openSettings}>设置/密钥</button><ThemeButton theme={theme} toggle={toggleTheme}/>
         <button type="button" class="primary" onClick={() => create()}>+ 速建</button></nav>
     </header>
     {account.siteNotice && <div class="site-notice">{account.siteNotice}</div>}
@@ -264,7 +275,7 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
         {!drawer && keyword && matchingBoxes.length > 0 && <div class="box-results" aria-label="匹配邮箱">{matchingBoxes.map(box => <button key={box.id} type="button" onClick={() => pickBox(box.id)}>{box.address}</button>)}</div>}
         <div class="feed-scroll" ref={feedList}>
           {messages.map(message => <div key={message.id} class={'mail-row' + (message.id === active?.id ? ' chosen' : '') + (!message.isRead ? ' unread' : '')}>
-            <button type="button" class="mail-select" aria-pressed={message.id === active?.id} onClick={() => { setActiveId(message.id); setMobileReader(true); }}>
+            <button type="button" class="mail-select" aria-pressed={message.id === active?.id} onClick={() => { setActiveId(message.id); setMobileReader(true); mark(message, false); }}>
               <span class="mail-meta"><span class="recipient">{message.email}</span><time dateTime={new Date(message.receivedAt).toISOString()}>{formatTime(message.receivedAt)}</time></span>
               <strong>{message.subject || '无主题'}</strong><span class="sender">{message.from || '未知发件人'}</span>
             </button>
@@ -276,9 +287,7 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
       </section>
       <section class={'reader' + (fullscreen && active ? ' reader-fullscreen' : '')} ref={reader} aria-label="邮件阅读器">
         <button type="button" class="back" onClick={() => setMobileReader(false)}>‹ 返回收件瀑布</button>
-        {active ? <PrivateReader key={active.id} selection={active} update={async isRead => {
-          inbox.setRead(active.id, isRead); await inbox.refresh(true);
-        }} deleted={() => removeMessage(active)} previous={activeIndex > 0 ? () => navigate(-1) : undefined}
+        {active ? <PrivateReader key={active.id} selection={active} update={isRead => mark(active, isRead)} deleted={() => removeMessage(active)} previous={activeIndex > 0 ? () => navigate(-1) : undefined}
           next={activeIndex + 1 < messages.length ? () => navigate(1) : undefined} fullscreen={fullscreen}
           toggleFullscreen={() => setFullscreen(value => !value)} remove={() => removeOne(active.emailId, active.email)}
           changed={() => inbox.refresh(true)} locked={busy}/> : <p class="empty reader-empty">选择一封邮件查看正文。</p>}

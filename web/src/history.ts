@@ -47,5 +47,9 @@ export function useHistory(path: string, cycle: number, forcedCycle: number, sea
     } catch (error) { if (!request.signal.aborted) setProblem({ path, text: errorText(error) }); }
     finally { setLoadingMore(false); }
   }
-  return { feed, loadingMore, more, error: problem?.path === path ? problem.text : '' };
+  function setRead(id: string, isRead: boolean) {
+    setView(previous => previous && { ...previous, feed: { ...previous.feed,
+      messages: previous.feed.messages.map(message => message.id === id ? { ...message, isRead } : message) } });
+  }
+  return { feed, setRead, loadingMore, more, error: problem?.path === path ? problem.text : '' };
 }

@@ -61,6 +61,7 @@
     ]
   },
   "vars": {
+    "SITE_ORIGIN": "https://115611.xyz",
     "REALTIME_MODE": "etag",
     "AUTH_GITHUB_ID": "Ov23liqRhiFVUad4G7wk"
   }

@@ -7,7 +7,7 @@ const ShareResult = lazyPanel(() => import('./share-tools').then(module => modul
 const ReaderFilters = lazyPanel(() => import('./reader-filters').then(module => module.ReaderFilters));
 
 export function PrivateReader({ selection, update, deleted, remove, locked, previous, next, fullscreen, toggleFullscreen, changed }: {
-  selection: FeedMessage; update: (isRead: boolean) => Promise<void>; deleted: () => void; remove: () => void; locked: boolean;
+  selection: FeedMessage; update: (isRead: boolean) => void; deleted: () => void; remove: () => void; locked: boolean;
   previous?: () => void; next?: () => void; fullscreen: boolean; toggleFullscreen: () => void;
   changed: () => Promise<void>;
 }) {
@@ -41,11 +41,7 @@ export function PrivateReader({ selection, update, deleted, remove, locked, prev
       <button type="button" disabled={!previous} onClick={previous}>上一封</button>
       <button type="button" disabled={!next} onClick={next}>下一封</button>
       <button type="button" onClick={toggleFullscreen}>{fullscreen ? '退出全屏' : '全屏阅读'}</button>
-      <button type="button" class="quiet" disabled={pending || !message} onClick={() => void change(async () => {
-        const path = '/v2/emails/' + segment(emailId) + '/messages/' + segment(id) + '/read';
-        const isRead = !selection.isRead;
-        await api(path, 'PATCH', { isRead }); await update(isRead);
-      })}>{selection.isRead ? '标为未读' : '标为已读'}</button>
+      <button type="button" class="quiet" disabled={locked || pending || !message} onClick={() => update(!selection.isRead)}>{selection.isRead ? '标为未读' : '标为已读'}</button>
       <button type="button" disabled={pending || !message} onClick={() => shareLink(false)}>分享邮件</button>
       <button type="button" disabled={pending || !message} onClick={() => shareLink(true)}>分享邮箱</button>
       <button type="button" class="danger" disabled={locked || pending || !message} onClick={deleted}>移入回收站</button>
