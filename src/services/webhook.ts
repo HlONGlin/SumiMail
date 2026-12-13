@@ -31,10 +31,17 @@ export async function deliverWebhook(input: string, message: WebhookMessage, sec
   const body = JSON.stringify(message);
   const headers = new Headers({ 'Content-Type': 'application/json', 'X-Webhook-Event': 'new_message' });
   if (secret) headers.set('X-SumiMail-Signature', 'sha256=' + await hmacHex(secret, body));
-  const response = await fetch(url, {
-    method: 'POST', redirect: 'error',
-    headers, body, signal: AbortSignal.timeout(5000),
-  }).catch(() => null);
-  await response?.body?.cancel().catch(() => {});
-  return response?.ok ?? false;
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'POST', redirect: 'error',
+      headers, body, signal: AbortSignal.timeout(5000),
+    });
+  } catch (error) {
+    console.error('Webhook request failed', url.host, error instanceof Error ? `${error.name}: ${error.message}` : String(error));
+    return false;
+  }
+  await response.body?.cancel().catch(() => {});
+  if (!response.ok) console.error('Webhook upstream error', url.host, response.status);
+  return response.ok;
 }

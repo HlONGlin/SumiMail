@@ -7,11 +7,23 @@ export const validTelegramChat = (value: string) => /^-?\d{1,20}$/.test(value);
 
 export async function telegram(token: string, method: string, data: Record<string, unknown>) {
   if (!validTelegramToken(token)) return false;
-  const result = await fetch('https://api.telegram.org/bot' + token + '/' + method, {
-    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
-    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
-  }).catch(() => null);
-  return !!(result?.ok && (await result.json<{ ok: boolean }>().catch(() => null))?.ok === true);
+  let result: Response;
+  try {
+    result = await fetch('https://api.telegram.org/bot' + token + '/' + method, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+    });
+  } catch (error) {
+    const detail = (error instanceof Error ? `${error.name}: ${error.message}` : String(error)).replace(/bot\d+:[A-Za-z0-9_-]+/g, 'bot[REDACTED]');
+    console.error('Telegram API request failed', method, detail);
+    return false;
+  }
+  const payload = await result.json<{ ok?: boolean; description?: string }>().catch(() => null);
+  if (!result.ok || payload?.ok !== true) {
+    console.error('Telegram API error', method, result.status, payload?.description ?? '');
+    return false;
+  }
+  return true;
 }
 
 export type Button = { text: string; callback_data: string } | { text: string; url: string };

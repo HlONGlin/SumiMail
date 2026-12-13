@@ -48,7 +48,10 @@ export async function githubStart(c: Ctx) {
 
 async function githubJson<T>(url: string, options: RequestInit): Promise<T> {
   const response = await fetch(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(5000) });
-  if (!response.ok) throw new Error('GitHub request failed');
+  if (!response.ok) {
+    console.error('GitHub API error', new URL(url).pathname, response.status);
+    throw new Error('GitHub request failed: ' + response.status);
+  }
   return response.json<T>();
 }
 
@@ -112,7 +115,10 @@ export async function githubCallback(c: Ctx) {
         code, redirect_uri: redirectUri, code_verifier: await pkceVerifier(secret, state),
       }),
     });
-    if (result.error || typeof result.access_token !== 'string' || !result.access_token) return redirectError('oauth_failed');
+    if (result.error || typeof result.access_token !== 'string' || !result.access_token) {
+      console.error('GitHub OAuth token error', result.error ?? 'missing_token');
+      return redirectError('oauth_failed');
+    }
     const headers = { Authorization: 'Bearer ' + result.access_token, 'User-Agent': 'SumiMail', Accept: 'application/vnd.github+json' };
     const user = await githubJson<GitHubUser>(githubApi + '/user', { headers });
     if (!Number.isSafeInteger(user.id) || user.id <= 0 || typeof user.login !== 'string' || !user.login) return redirectError('oauth_failed');
@@ -130,7 +136,8 @@ export async function githubCallback(c: Ctx) {
     if (!account) return redirectError('oauth_failed');
     await issueSession(c, account.id, rolesFromSql(account.roles), account.revision);
     return c.redirect('/', 302);
-  } catch {
+  } catch (error) {
+    console.error('GitHub OAuth callback failed', error instanceof Error ? `${error.name}: ${error.message}` : String(error));
     return redirectError('oauth_failed');
   }
 }
