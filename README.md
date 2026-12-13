@@ -13,6 +13,10 @@ Preact 工作台与 Worker 共用同一站点：HTTP API、Email Routing 收信�
 
 </div>
 
+![SumiMail 工作台](docs/screenshot.png)
+
+> 界面示意图（示例数据）：收件瀑布、验证码一键复制、Telegram 推送。
+
 ---
 
 ## ✨ 功能一览
