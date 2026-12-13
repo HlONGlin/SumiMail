@@ -5,7 +5,10 @@ import { desktopEnabled, soundKey } from './desktop-preference';
 import { prepareSound } from './mail-sound';
 import { ConfigSettings, ShieldSettings, UserSettings } from './admin-settings';
 import { Copy, formatTime, fullDate, Modal } from './ui';
+import { lazyPanel } from './lazy';
 import { FilterSettings } from './filter-settings';
+
+const Outbound = lazyPanel(() => import('./outbound').then(module => module.Outbound));
 
 export function Settings({ initial, account, close, configChanged, signOut }: {
   initial: string; account: Account; close: () => void; configChanged: () => Promise<void>; signOut: () => void;
@@ -21,6 +24,7 @@ export function Settings({ initial, account, close, configChanged, signOut }: {
     { title: '通知推送', content: () => <><DesktopSettings/>{canHook && <><WebhookSettings/><PushSettings admin={admin}/></>}</> },
     ...(canHook ? [{ title: '反垃圾规则', content: () => <FilterSettings admin={admin}/> }] : []),
     ...(admin ? [
+      { title: '写邮件', content: () => <Outbound/> },
       { title: '用户管理', content: () => <UserSettings self={account.user.id}/> },
       { title: '站点配置', content: () => <ConfigSettings changed={configChanged}/> },
       { title: '安全盾', content: () => <ShieldSettings/> },

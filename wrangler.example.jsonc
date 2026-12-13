@@ -3,6 +3,8 @@
   "name": "sumimail",
   "main": "src/index.ts",
   "minify": true,
+  "keep_names": false,
+  "send_email": [{ "name": "EMAIL" }],
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["fetch_redirect_error"],
   "observability": { "enabled": true, "head_sampling_rate": 1 },

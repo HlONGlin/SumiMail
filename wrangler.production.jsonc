@@ -54,6 +54,8 @@
     }
   ],
   "minify": true,
+  "keep_names": false,
+  "send_email": [{ "name": "EMAIL" }],
   "name": "sumimail",
   "triggers": {
     "crons": [

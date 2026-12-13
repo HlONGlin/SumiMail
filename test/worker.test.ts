@@ -3,7 +3,7 @@ import { SELF, applyD1Migrations, createExecutionContext, evictDurableObject, wa
 import { env } from 'cloudflare:workers';
 import { createHash, createHmac } from 'node:crypto';
 import PostalMime from 'postal-mime';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index';
 import { legacyPasswordMatches } from '../src/crypto';
 import { GITHUB_CALLBACK } from '../src/services/github';
@@ -131,6 +131,61 @@ beforeAll(async () => {
   await env.SITE_CONFIG.put('TURNSTILE_SITE_KEY', 'public-turnstile-fixture');
   emperorCookie = await login('holi');
   dukeCookie = await login('ri');
+});
+
+describe('Native Cloudflare sending', () => {
+  const path = '/api/v2/admin/outbound';
+  afterEach(async () => {
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM message WHERE id IN (SELECT id FROM outbound_attempt)'),
+      env.DB.prepare('DELETE FROM outbound_attempt'),
+      env.DB.prepare("UPDATE outbound_policy SET mode='off', targets='[]', cap=100, revision=0"),
+    ]);
+  });
+  const to = 'owner@example.net';
+  const options = { targets: [to], cap: 2, mode: 'verified', confirmVerified: true };
+  const mail = () => ({ id: crypto.randomUUID(), to, emailId: box, subject: 'Test', text: 'Hello' });
+  const send = vi.fn(async (_input: unknown) => ({ messageId: 'native-test' }));
+  const bindings = () => ({ ...env, EMAIL: { send } as SendEmail });
+  const save = (data: object) => request(path, json('PUT', data, emperorCookie), null, bindings());
+  const post = (body: object) => request(path + '/send', json('POST', body, emperorCookie), null, bindings());
+  it('starts off, requires a browser administrator and an exact verified destination', async () => {
+    expect(await (await request(path, { headers: { Cookie: emperorCookie } }, null, bindings())).json()).toMatchObject({ mode: 'off', canSend: false });
+    expect((await post(mail())).status).toBe(403);
+    expect((await request(path, json('PUT', options, dukeCookie), null, bindings())).status).toBe(403);
+    expect((await request(path, json('PUT', options), oldKey, bindings())).status).toBe(403);
+    expect((await save({ ...options, confirmVerified: false })).status).toBe(400);
+    expect((await save(options)).status).toBe(200);
+    expect((await post({ ...mail(), to: 'external@example.net' })).status).toBe(403);
+    expect((await post({ ...mail(), emailId: 'missing' })).status).toBe(404);
+    expect((await post({ ...mail(), subject: 'a\r\nb' })).status).toBe(400);
+    const body = mail();
+    expect(await (await post(body)).json()).toEqual({ messageId: 'native-test', saved: true });
+    expect(send).toHaveBeenCalledWith({ from: 'Legacy@' + domain, to, subject: 'Test', text: 'Hello' });
+    expect((await post(body)).status).toBe(409);
+    expect(send).toHaveBeenCalledTimes(1);
+    const history = await request('/api/emails/' + box + '?type=sent', { headers: { Cookie: emperorCookie } }, null);
+    expect(await history.json()).toMatchObject({ messages: [expect.objectContaining({ id: body.id, content: 'Hello' })] });
+  });
+  it('requires explicit paid consent and reserves the last slot atomically', async () => {
+    send.mockClear();
+    const paid = { mode: 'paid', cap: 1, targets: [] };
+    expect((await save(paid)).status).toBe(400);
+    expect((await save({ ...paid, confirmPaid: true })).status).toBe(200);
+    expect((await post(mail())).status).toBe(403);
+    const results = await Promise.all([1, 2].map(() => post({ ...mail(), confirmPaid: true })));
+    expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await (await request('/api/emails/send-permission', { headers: { Cookie: emperorCookie } }, null, bindings())).json()).toEqual({ canSend: false, remainingEmails: 0 });
+  });
+  it('does not silently retry or save an unconfirmed submission', async () => {
+    await save(options);
+    send.mockRejectedValueOnce(new Error('provider failure'));
+    const body = mail();
+    expect((await post(body)).status).toBe(502);
+    expect((await post(body)).status).toBe(409);
+    expect(await env.DB.prepare('SELECT id FROM message WHERE id=?').bind(body.id).first()).toBeNull();
+  });
 });
 
 describe('Phase 6 mail filters and Telegram', () => {

@@ -1,5 +1,6 @@
 import { Hono } from 'hono/tiny';
 import { boundedInteger, fail, jsonObject } from '../http';
+import { permission } from './outbound';
 import { messagesChanged } from '../services/trash';
 import { extractOtp } from '../services/otp';
 import { requireAccess } from '../services/auth';
@@ -83,6 +84,7 @@ mail.post('/generate', async c => {
 async function checkSentHistory(c: Ctx) {
   if (c.req.query('type') !== 'sent') return false;
   const principal = c.get('principal');
+  if (principal.kind === 'session' && principal.roles.includes('emperor')) return true;
   const role = principal.roles[0];
   const [enabled, raw] = await Promise.all(['EMAIL_SERVICE_ENABLED', 'EMAIL_ROLE_LIMITS'].map(key => c.env.SITE_CONFIG.get(key)));
   let limits: Record<string, unknown> | null = null;
@@ -93,7 +95,7 @@ async function checkSentHistory(c: Ctx) {
   return true;
 }
 
-mail.get('/send-permission', c => c.json({ canSend: false, remainingEmails: 0 }));
+mail.get('/send-permission', permission);
 
 mail.get('/:id/meta', async c => {
   const id = c.req.param('id');

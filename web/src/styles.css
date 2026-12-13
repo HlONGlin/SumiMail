@@ -318,3 +318,6 @@ tbody tr:hover { background: var(--hover); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; }
 }
+.outbound form { display: grid; min-width: 0; gap: 10px; }
+.outbound label, .outbound > * { min-width: 0; overflow-wrap: anywhere; }
+.outbound summary { cursor: pointer; }

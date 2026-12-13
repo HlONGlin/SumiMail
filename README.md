@@ -24,6 +24,7 @@ Preact 工作台与 Worker 共用同一站点：HTTP API、Email Routing 收信�
 | 模块 | 能力 |
 | --- | --- |
 | 📬 邮箱 | 临时 / 永久邮箱、批量建箱与删除、收藏、置顶、标签、分组、备注、延期转永久 |
+| 📤 发信 | Cloudflare 原生发信，默认关闭，仅管理员可用，支持已验证目标和付费外部发送 |
 | 📥 收信 | Email Routing Catch-all 收信、聚合收件瀑布、全文搜索、回收站（保留 7 天，可撤销） |
 | 🔑 验证码 | OTP 自动提取、长等待取码接口、验证链接识别 |
 | 🔗 分享 | 单邮件分享、公开分享链接、旧 MoeMail 分享路由兼容 |
@@ -115,11 +116,20 @@ npx wrangler deploy --config wrangler.production.jsonc
 | `0002` | 邮箱备注、附件元数据、用户会话版本、通知设置表 |
 | `0003` | 邮箱收藏 / 置顶 / 标签 / 分组、回收站、R2 清理队列与触发器 |
 | `0004` | 反垃圾规则表、Telegram 模式与双向控制台表 |
+| `0005` | Cloudflare 发信策略、月度发送尝试与请求去重 |
 
-- 空库按顺序应用 `0000` 至 `0004`；已运行旧版的库只应用缺失的增量
-- 从 MoeMail Drizzle 0018 迁移时，先在数据库副本上验证 `0001` 至 `0004`
+- 空库按顺序应用 `0000` 至 `0005`；已运行旧版的库只应用缺失的增量
+- 从 MoeMail Drizzle 0018 迁移时，先在数据库副本上验证 `0001` 至 `0005`
 - 迁移记录与实际列状态不符时（例如手工跑过迁移），先在副本核对再处理，避免重复执行
 - API Key 的 `expiry` 使用旧库 Unix 秒；邮箱、邮件、分享使用旧库毫秒
+
+## 📤 Cloudflare 原生发信
+
+1. 备份 D1 并按部署清单应用 `0005`。两个 Wrangler 配置均使用 `send_email` 的 `EMAIL` 绑定，无需第三方邮件 SDK 或 API Token。默认关闭，只允许 `emperor` 的网页登录会话，API Key 和 Telegram 不能调用发信接口。
+2. 免费模式：使用已配置 Email Routing 或 Email Sending 的域名。在 Cloudflare → Compute → Email Service → Email Routing → Destination Addresses 中验证目标邮箱，再到「设置/密钥 → 写邮件 → 发信设置」选择「仅已验证地址」，逐行填写这些地址。名单是本站限制，不会查询或修改 Cloudflare 验证状态；在付费账户上，若地址未验证或验证被删除，仍可能计费。
+3. 付费模式：自行开通 Workers Paid，在 Email Sending 接入发件域名、完成 DNS 验证，然后在上述设置里启用外部地址。本站不会购买或取消套餐。发信前核对域名、收件人及费用。仅用于符合 Cloudflare 要求的邮件。
+4. 「写邮件」支持单收件人纯文本，发件邮箱必须归本人所有且未过期。「已发送」只显示所选邮箱最近 20 封，已受理不等于送达。临时邮箱到期清理后历史也会删除。提交失败或超时请先查看 Cloudflare 记录，不要直接重复发送。
+5. 本站上限默认每 UTC 自然月 100 次，所有管理员、所有模式共用。发送前原子占位，提交失败不返还，切换模式或删除邮箱不会重置。该数值不是 Cloudflare 的账户额度或账单上限。实际费用参见 [Email Service 定价](https://developers.cloudflare.com/email-service/platform/pricing/) 和 [Workers 定价](https://developers.cloudflare.com/workers/platform/pricing/)。
 
 ## 🔐 GitHub OAuth
 

@@ -22,7 +22,7 @@ export function Command({ create, theme, toggleTheme, open, signOut, user, close
     settings('反垃圾规则', '拉黑 黑名单 白名单'),
     ...(admin || user.roles.some(role => role.name === 'duke') ? [settings('API 密钥', 'Key')] : []),
     settings('账户安全', '设置 / 密码'),
-    ...(admin ? [settings('用户管理', '角色'), settings('站点配置', '域名 / 注册'), settings('安全盾', '统计')] : []),
+    ...(admin ? [settings('写邮件', '发信 Cloudflare 免费 付费 已发送'), settings('用户管理', '角色'), settings('站点配置', '域名 / 注册'), settings('安全盾', '统计')] : []),
     { label: '打开回收站', hint: '已删除邮件', run: () => open('trash') },
     { label: '快捷键帮助', hint: '?', run: () => open('shortcuts') },
     { label: '退出登录', hint: user.username, run: signOut },

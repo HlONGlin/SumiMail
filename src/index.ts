@@ -1,5 +1,6 @@
 import { Hono } from 'hono/tiny';
 import { HTTPException } from 'hono/http-exception';
+import { outbound } from './routes/outbound';
 import { admin } from './routes/admin';
 import { changePassword, register } from './routes/accounts';
 import { fail } from './http';
@@ -48,6 +49,7 @@ app.route('/api/emails', privateShares);
 app.route('/api/emails', mail);
 app.use('/api/v2/*', authenticate);
 app.post('/api/v2/account/password', changePassword);
+app.route('/api/v2/admin/outbound', outbound);
 app.route('/api/v2/admin', admin);
 app.route('/api/v2/notifications', notifications);
 app.route('/api/v2', v2);

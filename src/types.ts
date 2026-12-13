@@ -3,6 +3,7 @@ import type { InboxHub } from './services/inbox-hub';
 
 export interface Env {
   DB: D1Database;
+  EMAIL?: SendEmail;
   SITE_CONFIG: KVNamespace;
   ASSETS?: Fetcher;
   MAIL_ASSETS?: R2Bucket;
