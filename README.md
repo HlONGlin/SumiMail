@@ -156,7 +156,7 @@ npx wrangler deploy --config wrangler.production.jsonc
 
 ## 🤖 反垃圾与 Telegram 控制台
 
-在 Wrangler 的 `vars.SITE_ORIGIN` 配置本站 HTTPS 根地址（例如 `https://mail.example.org`），新推送会显示「打开原件」。链接仅定位邮件，不授予访问权限；需登录所属账号。点击网页收件列表里的已读邮件会将其重新标为未读，自动预览不改变状态。
+在 Wrangler 的 `vars.SITE_ORIGIN` 配置本站 HTTPS 根地址（例如 `https://mail.example.org`），新推送会显示「打开原件」。链接仅定位邮件，不授予访问权限；需登录所属账号。点击网页收件列表中的邮件会将其标为已读，自动预览不改变状态。需要稍后处理时，可在阅读器中手动标为未读。
 
 - **反垃圾**：精确发件人 / 域名 / 主题关键词，个人与全站规则合并、白名单优先；勾选清理旧信时匹配邮件移入回收站
 - **Telegram 推送**：在「通知推送」保存 Bot Token 与 Chat ID，选择智能 / 仅验证码 / 全部 / 暂停；管理员可另开安全盾异常告警

@@ -64,15 +64,16 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
   const historyPath = serverQuery ? '/v2/search?q=' + segment(serverQuery) : currentBox ? '/emails/' + segment(currentBox.id) + '?view=feed' : '';
   const history = useHistory(historyPath, inbox.cycle, inbox.forcedCycle, !!serverQuery);
   const displayed = historyPath ? history : inbox;
-  const messages = useMemo(() => (displayed.feed?.messages ?? []).filter(message => {
-    if (unread && message.isRead) return false;
+  const matching = useMemo(() => (displayed.feed?.messages ?? []).filter(message => {
     if (serverQuery) return true;
     if (currentBox && message.emailId !== currentBox.id) return false;
     if (group === 'permanent' && !boxIndex.get(message.emailId)?.isPermanent) return false;
     if (group && group !== 'permanent' && addressDomain(message.email) !== group) return false;
     return !keyword || [message.email, message.from, message.subject, message.otp].join(' ').toLowerCase().includes(keyword);
-  }), [displayed.feed, group, boxIndex, keyword, currentBox, unread, serverQuery]);
-  const active = messages.find(message => message.id === activeId) ?? messages[0];
+  }), [displayed.feed, group, boxIndex, keyword, currentBox, serverQuery]);
+  // Removing a just-read row must not replace its open reader.
+  const messages = unread ? matching.filter(message => !message.isRead) : matching;
+  const active = matching.find(message => message.id === activeId) ?? messages[0];
   const permanentCount = inbox.boxes.filter(box => box.isPermanent).length;
   const checked = new Set([...selected].filter(id => boxIndex.has(id)));
   const unreadCount = inbox.boxes.reduce((sum, box) => sum + box.unreadCount, 0);
@@ -253,7 +254,7 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
     {account.siteNotice && <div class="site-notice">{account.siteNotice}</div>}
     <div class="filterbar">
       <div class="pills" role="group" aria-label="按域名筛选">{groups.map(([id, label, count]) => <button type="button" key={id} aria-pressed={group === id} onClick={() => pickGroup(id)}>{label} <span>{count}</span></button>)}
-        <button type="button" aria-pressed={unread} onClick={() => setUnread(!unread)}>仅未读</button>
+        <button type="button" aria-pressed={unread} onClick={() => { setActiveId(''); setUnread(!unread); }}>仅未读</button>
         <button type="button" disabled={busy} onClick={() => void action(async () => {
           const { changed } = await api<{ changed: number }>('/v2/feed/mark-all-read', 'POST');
           await inbox.refresh(true); setNotice('已将 ' + changed + ' 封邮件标为已读。');
@@ -275,7 +276,7 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
         {!drawer && keyword && matchingBoxes.length > 0 && <div class="box-results" aria-label="匹配邮箱">{matchingBoxes.map(box => <button key={box.id} type="button" onClick={() => pickBox(box.id)}>{box.address}</button>)}</div>}
         <div class="feed-scroll" ref={feedList}>
           {messages.map(message => <div key={message.id} class={'mail-row' + (message.id === active?.id ? ' chosen' : '') + (!message.isRead ? ' unread' : '')}>
-            <button type="button" class="mail-select" aria-pressed={message.id === active?.id} onClick={() => { setActiveId(message.id); setMobileReader(true); mark(message, false); }}>
+            <button type="button" class="mail-select" aria-pressed={message.id === active?.id} onClick={() => { setActiveId(message.id); setMobileReader(true); mark(message, true); }}>
               <span class="mail-meta"><span class="recipient">{message.email}</span><time dateTime={new Date(message.receivedAt).toISOString()}>{formatTime(message.receivedAt)}</time></span>
               <strong>{message.subject || '无主题'}</strong><span class="sender">{message.from || '未知发件人'}</span>
             </button>
