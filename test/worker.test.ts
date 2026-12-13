@@ -2,6 +2,7 @@
 import { SELF, applyD1Migrations, createExecutionContext, evictDurableObject, waitOnExecutionContext, type D1Migration } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
 import { createHash, createHmac } from 'node:crypto';
+import PostalMime from 'postal-mime';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index';
 import { legacyPasswordMatches } from '../src/crypto';
@@ -16,7 +17,7 @@ declare global {
     interface Env extends TestBindings {}
   }
 }
-interface TestBindings extends Env { TEST_MIGRATIONS: D1Migration[] }
+interface TestBindings extends Env { TEST_MIGRATIONS: D1Migration[]; TEST_MAIL_ASSETS: R2Bucket }
 
 const domain = 'mail.example.org';
 const oldKey = 'mk_fixture_legacy_key';
@@ -623,7 +624,7 @@ describe('v2 inbox and Worker events', () => {
     expect(await env.DB.prepare("SELECT count(*) AS total FROM email WHERE userId = 'u2'").first('total')).toBe(20);
   });
 
-  async function inbound(name: string, text: string, multipart = false) {
+  async function inbound(name: string, text: string, multipart = false, bindings: Env = env) {
     const sender = 'noreply@github.com';
     const target = name + '@' + domain;
     const headers = new Headers({ From: sender, To: target, Subject: 'GitHub security code', 'Content-Type': multipart ? 'multipart/mixed; boundary=fixture-boundary' : 'text/plain' });
@@ -633,10 +634,139 @@ describe('v2 inbox and Worker events', () => {
     const raw = new TextEncoder().encode(Array.from(headers, ([key, value]) => key + ': ' + value).join('\r\n') + '\r\n\r\n' + text);
     const setReject = vi.fn();
     const ctx = createExecutionContext();
-    await worker.email({ from: sender, to: target, headers, raw: new Blob([raw]).stream(), rawSize: raw.byteLength, setReject } as unknown as ForwardableEmailMessage, env, ctx);
+    await worker.email({ from: sender, to: target, headers, raw: new Blob([raw]).stream(), rawSize: raw.byteLength, setReject } as unknown as ForwardableEmailMessage, bindings, ctx);
     await waitOnExecutionContext(ctx);
     return setReject;
   }
+
+  it('hides soft-deleted mail from the list, search, public shares, downloads and OTP until restored', async () => {
+    const { id } = await (await request('/api/emails/generate', json('POST', entry('phase5-delete')))).json<{ id: string }>();
+    try {
+      expect(await inbound('phase5-delete', 'Verification code: 445129')).not.toHaveBeenCalled();
+      const m = await env.DB.prepare('SELECT id FROM message WHERE emailId = ?').bind(id).first<string>('id');
+      const detail = '/api/emails/' + id + '/' + m;
+      const shared = async (path: string) => (await (await request(path, json('POST', {}))).json<{ token: string }>()).token;
+      const token = await shared('/api/emails/' + id + '/messages/' + m + '/share');
+      const boxToken = await shared('/api/emails/' + id + '/share');
+      const original = '/api/v2/emails/' + id + '/messages/' + m + '/original';
+      const legacy = await request(original);
+      expect(legacy.headers.get('Content-Type')).toBe('message/rfc822');
+      expect((await PostalMime.parse(await legacy.arrayBuffer())).text).toContain('445129');
+      const feed = '/api/v2/feed?emailId=' + id;
+      const tag = (await request(feed)).headers.get('ETag')!;
+      expect((await request(detail, { method: 'DELETE' })).status).toBe(200);
+      for (const [path, key] of [[detail, oldKey], [original, oldKey], ['/api/shared/message/' + token, null],
+        ['/api/shared/' + boxToken + '/messages/' + m, null]] as const) {
+        expect((await request(path, {}, key)).status).toBe(404);
+      }
+      expect(await (await request('/api/shared/' + boxToken + '/messages', {}, null)).json()).toMatchObject({ total: 0 });
+      expect(await (await request(feed, { headers: { 'If-None-Match': tag } })).json()).toMatchObject({ total: 0 });
+      expect(await (await request('/api/v2/search?q=445129')).json()).toMatchObject({ total: 0 });
+      expect(await (await request('/api/v2/otp/' + id)).json()).toMatchObject({ otp: null });
+      expect(await (await request('/api/v2/trash')).json()).toMatchObject({
+        messages: expect.arrayContaining([expect.objectContaining({ id: m, remainingDays: 7 })]),
+      });
+      const restore = '/api/v2/trash/' + m + '/restore';
+      expect((await request(restore, json('POST', {}, dukeCookie), null)).status).toBe(404);
+      expect((await request(restore, { method: 'POST' })).status).toBe(200);
+      expect((await request('/api/shared/message/' + token, {}, null)).status).toBe(200);
+      expect(await (await request('/api/v2/otp/' + id)).json()).toMatchObject({ otp: '445129' });
+      expect(await (await request('/api/v2/emails/' + id + '/clear', { method: 'POST' })).json()).toEqual({ moved: 1 });
+      expect((await request('/api/emails/' + id + '/meta')).status).toBe(200);
+      await env.DB.prepare('UPDATE message SET deleted_at = ? WHERE id = ?').bind(Date.now() - 7 * 86_400_000 - 1000, m).run();
+      expect((await request(restore, { method: 'POST' })).status).toBe(404);
+      const ctx = createExecutionContext();
+      await worker.scheduled({} as ScheduledController, env, ctx);
+      await waitOnExecutionContext(ctx);
+      expect(await env.DB.prepare('SELECT id FROM message WHERE id = ?').bind(m).first()).toBeNull();
+    } finally { await request('/api/emails/' + id, { method: 'DELETE' }); }
+  });
+
+  it('purges explicitly and scopes bulk trash emptying to the authenticated owner', async () => {
+    const { id } = await (await request('/api/emails/generate', json('POST', entry('phase5-purge')))).json<{ id: string }>();
+    try {
+      for (const code of ['413251', '413252']) {
+        expect(await inbound('phase5-purge', 'Verification code: ' + code)).not.toHaveBeenCalled();
+      }
+      const { results } = await env.DB.prepare('SELECT id FROM message WHERE emailId = ?').bind(id).all<{ id: string }>();
+      const [first, second] = results.map(row => row.id);
+      expect((await request('/api/emails/' + id + '/' + first + '?permanent=1', { method: 'DELETE' })).status).toBe(200);
+      expect(await (await request('/api/v2/emails/' + id + '/clear', { method: 'POST' })).json()).toEqual({ moved: 1 });
+      expect(await (await request('/api/v2/trash', { method: 'DELETE', headers: { Cookie: dukeCookie } }, null)).json()).toEqual({ deleted: 0 });
+      expect(await (await request('/api/v2/trash', { method: 'DELETE' })).json()).toEqual({ deleted: 1 });
+      expect(await env.DB.prepare('SELECT id FROM message WHERE emailId = ?').bind(id).first()).toBeNull();
+      expect((await request('/api/v2/trash/' + second + '/restore', { method: 'POST' })).status).toBe(404);
+    } finally { await request('/api/emails/' + id, { method: 'DELETE' }); }
+  });
+
+  it('stores and downloads exact R2 bytes, rolls back failed D1 writes and collects assets on purge and cascade', async () => {
+    const { id } = await (await request('/api/emails/generate', json('POST', entry('phase5-r2')))).json<{ id: string }>();
+    const bucket = env.TEST_MAIL_ASSETS;
+    const bindings = { ...env, MAIL_ASSETS: bucket };
+    const collect = async () => {
+      const ctx = createExecutionContext();
+      await worker.scheduled({} as ScheduledController, bindings, ctx);
+      await waitOnExecutionContext(ctx);
+    };
+    try {
+      const db = { prepare: (sql: string) => sql.startsWith('INSERT INTO message') ?
+        { bind: () => ({ first: async () => { throw new Error('Failed D1 insert'); } }) } : env.DB.prepare(sql) } as unknown as D1Database;
+      await expect(inbound('phase5-r2', 'Verification code: 251399', true, { ...bindings, DB: db })).rejects.toThrow('Failed D1 insert');
+      expect((await bucket.list()).objects).toHaveLength(0);
+      expect(await inbound('phase5-r2', 'Verification code: 915334', true, bindings)).not.toHaveBeenCalled();
+      const message = await env.DB.prepare('SELECT id, has_original FROM message WHERE emailId = ?').bind(id).first<{ id: string; has_original: number }>();
+      expect(message!.has_original).toBe(1);
+      const m = message!.id;
+      const base = '/api/v2/emails/' + id + '/messages/' + m;
+      const original = await request(base + '/original', {}, oldKey, bindings);
+      const raw = await (await bucket.get('orig/' + m + '.eml'))!.text();
+      expect(raw).toContain('boundary=fixture-boundary');
+      expect(new TextDecoder().decode(await original.arrayBuffer())).toBe(raw);
+      const file = await request(base + '/attachments/0', {}, oldKey, bindings);
+      expect(new Uint8Array(await file.arrayBuffer())).toEqual(new Uint8Array([97, 98, 99]));
+      expect(file.headers.get('Content-Disposition')).toContain('sample.bin');
+      expect((await request(base + '/attachments/0')).status).toBe(404);
+      expect((await request(base + '/original', { headers: { Cookie: dukeCookie } }, null, bindings)).status).toBe(404);
+      expect((await request('/api/emails/' + id + '/' + m, { method: 'DELETE' })).status).toBe(200);
+      expect((await request(base + '/attachments/0', {}, oldKey, bindings)).status).toBe(404);
+      expect((await bucket.list()).objects).toHaveLength(2);
+      expect((await request('/api/v2/trash/' + m, { method: 'DELETE' })).status).toBe(200);
+      expect(await env.DB.prepare('SELECT attachment_count FROM mail_asset_gc WHERE message_id = ?').bind(m).first('attachment_count')).toBe(1);
+      await collect();
+      expect((await bucket.list()).objects).toHaveLength(0);
+      expect(await inbound('phase5-r2', 'Verification code: 974631', true, bindings)).not.toHaveBeenCalled();
+    } finally {
+      await request('/api/emails/' + id, { method: 'DELETE' });
+      await collect();
+    }
+    expect((await bucket.list()).objects).toHaveLength(0);
+  });
+
+  it('orders pinned mailboxes, protects favorites, extends atomically and creates replacements before deleting', async () => {
+    const result = await (await batch([entry('phase5-fav'), entry('phase5-next')])).json<{ emails: { id: string }[] }>();
+    const [favorite, next] = result.emails.map(row => row.id);
+    const path = '/api/v2/emails/' + favorite;
+    try {
+      expect((await request(path, json('PATCH', { favorite: true, pinned: true, tags: ['work', 'work'], groupName: 'VIP' }))).status).toBe(200);
+      const index = await (await request('/api/v2/mailboxes')).json<{ mailboxes: { id: string; expiresAt: number }[] }>();
+      expect(index.mailboxes[0]).toMatchObject({ id: favorite, pinned: true, favorite: true, groupName: 'VIP', tags: ['work'], isEmpty: true });
+      const until = index.mailboxes[0].expiresAt;
+      const extend = (ids: string[]) => request('/api/v2/emails/batch-extend', json('POST', { ids, extendMs: 86_400_000 }));
+      expect((await extend([favorite, 'missing'])).status).toBe(404);
+      expect(await env.DB.prepare('SELECT expires_at FROM email WHERE id = ?').bind(favorite).first('expires_at')).toBe(until);
+      expect(await (await extend([favorite, next])).json()).toMatchObject({ mailboxes: expect.arrayContaining([{ id: favorite, expiresAt: until + 86_400_000 }]) });
+      expect(await (await request('/api/v2/emails/batch-delete', json('POST', { ids: [favorite] }))).json()).toEqual({ deletedIds: [], protectedIds: [favorite] });
+      expect((await request(path + '/renew', json('POST', { domain: 'bad.example', removeOld: true }))).status).toBe(400);
+      expect((await request('/api/emails/' + favorite + '/meta')).status).toBe(200);
+      const replacement = await (await request('/api/v2/emails/' + next + '/renew', json('POST', { removeOld: true }))).json<{ id: string; removedOld: boolean }>();
+      expect(replacement.removedOld).toBe(true);
+      expect((await request('/api/emails/' + next + '/meta')).status).toBe(403);
+      await request('/api/emails/' + replacement.id, { method: 'DELETE' });
+      expect(await (await request('/api/v2/emails/batch-delete', json('POST', { ids: [favorite], forceProtected: true }))).json()).toMatchObject({ deletedIds: [favorite] });
+    } finally {
+      await request('/api/v2/emails/batch-delete', json('POST', { ids: [favorite, next], forceProtected: true }));
+    }
+  });
 
   it('stores MIME and OTP, updates validators and applies the feed unread filter', async () => {
     const url = '/api/v2/feed?unread=true&domain=' + domain;
@@ -666,12 +796,17 @@ describe('v2 inbox and Worker events', () => {
       const pending = request('/api/v2/emails/' + box + '/wait?timeout=5&after=' + stamp);
       await new Promise(resolve => setTimeout(resolve, 100));
       await inbound('Legacy', 'Verification code: 885533');
-      expect(JSON.parse(String((await event).data))).toMatchObject({ type: 'message', emailId: box, hasOtp: true });
+      const arrival = JSON.parse(String((await event).data));
+      expect(arrival).toMatchObject({ type: 'message', emailId: box, hasOtp: true });
       expect(await (await pending).json()).toMatchObject({ otp: '885533', verifyLink: null });
       expect(Date.now() - stamp).toBeLessThan(4000);
       const fallback = { ...env, REALTIME_MODE: 'etag' as const };
       expect((await request('/api/v2/ws', { headers: { Upgrade: 'websocket' } }, oldKey, fallback)).status).toBe(503);
       expect(await (await request('/api/v2/emails/' + box + '/wait?timeout=0', {}, oldKey, fallback)).json()).toMatchObject({ otp: '885533' });
+      const changed = new Promise<MessageEvent>(resolve => socket.addEventListener('message', resolve, { once: true }));
+      expect((await request('/api/emails/' + box + '/' + arrival.messageId, { method: 'DELETE' })).status).toBe(200);
+      expect(JSON.parse(String((await changed).data))).toEqual({ type: 'messages-changed' });
+      expect((await request('/api/v2/trash/' + arrival.messageId + '/restore', { method: 'POST' })).status).toBe(200);
     } finally {
       socket.close(1000);
     }

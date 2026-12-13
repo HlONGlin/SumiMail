@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { extractOtp } from '../src/services/otp';
 
-const noMatch = { otp: null, verifyLink: null };
+const noMatch = { otp: null, verifyLink: null, verifyLinks: [] };
 
 describe('OTP and verification links', () => {
   it.each([
@@ -17,7 +17,7 @@ describe('OTP and verification links', () => {
     ['noreply@tm.openai.com', 'Your ChatGPT code is 731852', '', '731852'],
     ['noreply@github.com', 'GitHub launch code', '194383', '194383'],
   ])('extracts a code from %s', (from, subject, text, otp) => {
-    expect(extractOtp({ from, subject, text })).toEqual({ otp, verifyLink: null });
+    expect(extractOtp({ from, subject, text })).toEqual({ otp, verifyLink: null, verifyLinks: [] });
   });
 
   it.each([
@@ -40,5 +40,15 @@ describe('OTP and verification links', () => {
 
   it('uses the visible HTML when MIME text has no code', () => {
     expect(extractOtp({ html: '<p>Verification code:</p><b>71&#x37;744</b>' }).otp).toBe('717744');
+  });
+
+  it('preserves the first verified link and caps the list at three distinct URLs', () => {
+    const base = 'https://accounts.example.com/';
+    const verify = base + 'verify?token=first';
+    const confirm = base + 'confirm?token=second';
+    const activate = base + 'activate?token=third';
+    const html = [verify, verify, base + 'unsubscribe?token=reject', confirm, activate, base + 'verify?token=fourth']
+      .map(href => '<a href="' + href + '">Verify</a>').join('');
+    expect(extractOtp({ html })).toEqual({ otp: null, verifyLink: verify, verifyLinks: [verify, confirm, activate] });
   });
 });

@@ -1,5 +1,6 @@
 export const desktopKey = 'sumimail-desktop-notifications';
+export const soundKey = 'sumimail-mail-sound';
 
-export function desktopEnabled() {
-  try { return localStorage.getItem(desktopKey) === 'true'; } catch { return false; }
+export function desktopEnabled(key = desktopKey) {
+  try { return localStorage.getItem(key) === 'true'; } catch { return false; }
 }

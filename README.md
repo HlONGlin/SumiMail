@@ -33,8 +33,8 @@ GitHub 登录先按旧 account 表的 provider 和 providerAccountId 查找原�
 
 ## D1 迁移
 
-- 空库按顺序应用 `0000_base_moemail_schema.sql`、`0001_sumimail_compat.sql` 和 `0002_sumimail_v2_features.sql`。
-- 已有 MoeMail 库应用 `0001` 和 `0002` 增量迁移。切换前在数据库副本上核对旧库已到 Drizzle 0018。生产配置使用 `migrations/000[1-9]_*.sql`，排除空库基线 `0000`，由 Wrangler 记录已执行迁移。若曾手工应用 `0001`，先核对生产迁移记录与实际表结构，再启用自动迁移。
+- 空库按顺序应用 `0000` 至 `0003_sumimail_v3_power_features.sql`。已运行 Phase 4 的 SumiMail 库只需应用 `0003`。
+- 从 MoeMail Drizzle 0018 迁移时，先在数据库副本上验证 `0001` 至 `0003`。生产配置使用 `migrations/000[1-9]_*.sql`，由 Wrangler 记录已执行的增量迁移。若旧库已应用 MoeMail Drizzle 0019，收藏、置顶和回收站列与 `0003` 重叠，应先在副本核对迁移历史与实际列，再制定数据迁移。
 - 墨邮继续读取原 D1 表和 KV 配置。API Key 的 expiry 使用旧库 Unix 秒，邮箱、邮件和分享使用旧库毫秒。新 Key 延续 mk_ 前缀，数据库仅保存带 sha256: 标记的摘要。
 
 ## HTTP API
@@ -82,7 +82,21 @@ python clients/sumimail.py delete '<邮箱 ID>'
 python -m unittest discover -s test -p 'test_sumimail_client.py'
 ```
 
-在触发验证码邮件前记录 Unix 毫秒值并传给 `--after`，即可只取新验证码。`wait` 优先长请求，在 ETag 模式或长等待暂不可用时回退短查询。超时退出码为 4。`delete` 默认保护永久箱，报告受保护的 ID 并退出 3。显式添加 `--force-permanent` 才会删除永久箱。API 或网络失败写入标准错误，退出码为 1。
+在触发验证码邮件前记录 Unix 毫秒值并传给 `--after`，即可只取新验证码。`wait` 优先长请求，在 ETag 模式或长等待暂不可用时回退短查询。超时退出码为 4。`delete` 默认保护永久箱和收藏箱，报告受保护的 ID 并退出 3。`--force-protected` 可显式删除受保护的邮箱，旧参数 `--force-permanent` 继续有效。API 或网络失败写入标准错误，退出码为 1。
+
+## 回收站、邮箱管理和原文
+
+删除邮件默认移入回收站，最长保留 7 天。删除邮箱或到期清理会级联删除该邮箱的邮件。工作台提示中的撤销按钮保留 10 秒。邮箱分享和取码在软删除后排除该信，恢复后可重新读取。批量删除保护收藏和永久邮箱。自动清理空箱会同时检查回收站内是否仍有该箱的邮件。
+
+在 Wrangler 配置中可选用私有 R2 Bucket，绑定名为 `MAIL_ASSETS`。示例配置包含启用方式。Worker 保存最大 4 MiB 的原始邮件和前 8 个附件位置中不超过 2 MiB 的附件。下载使用登录会话或有权读取该邮箱的 API Key。旧邮件或无存储绑定时，`.eml` 由 D1 的正文和基本邮件头重建。Cron 批量删除资产后才移除队列记录。若需停用 R2，请先清理队列并保留存量文件所需的备份。
+
+```powershell
+python clients/sumimail.py extend '<邮箱 ID>' --expiry 1d
+python clients/sumimail.py favorite '<邮箱 ID>'
+python clients/sumimail.py trash
+python clients/sumimail.py restore '<邮件 ID>'
+python clients/sumimail.py download-eml '<邮箱 ID>' '<邮件 ID>' -o 'message.eml'
+```
 
 ## 生产切换与回滚
 
@@ -94,7 +108,7 @@ python -m unittest discover -s test -p 'test_sumimail_client.py'
    npx wrangler d1 execute DB --remote --config wrangler.production.jsonc --command "PRAGMA table_info(message); PRAGMA table_info(email); PRAGMA table_info(user); SELECT name FROM sqlite_master WHERE type='table' AND name='user_notification';"
    ```
 
-2. 将迁移状态与表结构逐项核对。`0001` 增加 OTP、验证链接、已读列和查询索引。`0002` 增加邮箱备注、附件元数据、用户会话版本及通知设置。若迁移记录与列状态不符，先在副本查明原因。应用生产配置中尚未执行的增量迁移，再配置密钥。`AUTH_SECRET` 沿用 MoeMail 原值。`SESSION_SECRET` 使用至少 32 个字符的独立随机值。GitHub 保留原 OAuth App 与 `/api/auth/callback/github` 回调。
+2. 将迁移状态与表结构逐项核对。`0001` 增加 OTP、验证链接、已读列和查询索引。`0002` 增加邮箱备注、附件元数据、用户会话版本及通知设置。`0003` 增加邮箱管理、回收站以及 R2 清理队列与触发器。若迁移记录与列状态不符，先在副本查明原因。应用生产配置中尚未执行的增量迁移，再配置密钥。`AUTH_SECRET` 沿用 MoeMail 原值。`SESSION_SECRET` 使用至少 32 个字符的独立随机值。GitHub 保留原 OAuth App 与 `/api/auth/callback/github` 回调。
 
    ```powershell
    npm run build

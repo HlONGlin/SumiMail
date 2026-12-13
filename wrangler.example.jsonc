@@ -12,6 +12,8 @@
     "migrations_dir": "migrations"
   }],
   "kv_namespaces": [{ "binding": "SITE_CONFIG", "id": "00000000000000000000000000000001" }],
+  // Optional private bucket for original messages and attachment downloads.
+  // "r2_buckets": [{ "binding": "MAIL_ASSETS", "bucket_name": "sumimail-mail-assets" }],
   "triggers": { "crons": ["*/15 * * * *"] },
   "vars": { "REALTIME_MODE": "etag" },
   // The binding and migration may be omitted for a fresh etag-only deployment.

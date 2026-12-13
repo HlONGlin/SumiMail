@@ -8,7 +8,8 @@ import { userVersion, boxVersion, publishVersion } from './versions';
 
 export const PERMANENT = Date.UTC(9999, 0, 1);
 export const EMAIL_COLUMNS = 'id, address, userId, created_at, expires_at';
-export const RECEIVED = "type IS NOT 'sent'";
+export const LIVE = 'deleted_at IS NULL';
+export const RECEIVED = "type IS NOT 'sent' AND " + LIVE;
 export const FEED_COLUMNS = 'm.id, m.emailId, e.address email, m.from_address "from", m.subject, m.received_at receivedAt, m.otp_code otp, m.verify_link verifyLink, m.is_read isRead';
 export const MESSAGE_HEAD = 'id, from_address, to_address, subject, sent_at, received_at';
 export const MESSAGE_BODY = MESSAGE_HEAD + ', content, html';
@@ -94,14 +95,18 @@ export async function createMailboxes(c: Ctx, inputs: unknown[]) {
   return mailboxes.map(({ id, address }) => ({ id, email: address }));
 }
 
-export async function deleteMailboxes(c: Ctx, ids: string[], permanent: boolean) {
+export async function deleteMailboxes(c: Ctx, ids: string[], forceProtected: boolean, only?: 'empty' | 'due') {
   const { userId } = c.get('principal');
   const db = c.env.DB;
   const input = JSON.stringify(ids);
+  const filter = only === 'empty' ? ' AND NOT EXISTS (SELECT 1 FROM message WHERE emailId = email.id)' :
+    only === 'due' ? ' AND expires_at > ? AND expires_at < ?' : '';
+  const now = Date.now();
   const [deleted, protectedRows] = await db.batch<{ id: string }>([
     db.prepare(`DELETE FROM email WHERE userId = ? AND id IN (SELECT value FROM json_each(?))
-      AND (? = 1 OR expires_at < ?) RETURNING id`).bind(userId, input, Number(permanent), PERMANENT),
-    db.prepare('SELECT id FROM email WHERE userId = ? AND id IN (SELECT value FROM json_each(?)) AND expires_at >= ?')
+      AND (? = 1 OR (expires_at < ? AND favorite = 0))` + filter + ' RETURNING id')
+      .bind(userId, input, Number(forceProtected), PERMANENT, ...(only === 'due' ? [now, now + 7_200_000] : [])),
+    db.prepare('SELECT id FROM email WHERE userId = ? AND id IN (SELECT value FROM json_each(?)) AND (expires_at >= ? OR favorite = 1)')
       .bind(userId, input, PERMANENT),
   ]);
   const deletedIds = deleted.results.map(row => row.id);

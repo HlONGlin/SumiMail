@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import threading
+from tempfile import TemporaryDirectory
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -13,6 +14,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / 'clients' / 'sumimail.py'
 KEY = 'mk_local_fixture'
 EMPTY = {'otp': None, 'verifyLink': None, 'from': None, 'receivedAt': None}
 CODE = {**EMPTY, 'otp': '849217', 'receivedAt': 12345}
+EML = b'Subject: Fixture\r\n\r\nRaw sample\r\n'
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -54,12 +56,22 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({'messages': [CODE]})
         if request.path == '/api/v2/mailboxes':
             return self.send_json({'mailboxes': [{'id': 'id'}]})
+        if request.path == '/api/v2/trash':
+            return self.send_json({'messages': [{'id': 'message'}]})
+        if request.path == '/api/v2/emails/id/messages/message/original':
+            self.send_response(200)
+            self.end_headers()
+            return self.wfile.write(EML)
         self.send_json({'error': 'Not found'}, 404)
 
     def do_POST(self):
         if self.headers.get('X-API-Key') != KEY:
             return self.send_json({'error': 'Invalid API key'}, 401)
-        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))) or b'null')
+        if self.path == '/api/v2/emails/batch-extend':
+            return self.send_json(body)
+        if self.path == '/api/v2/trash/message/restore':
+            return self.send_json({'success': True})
         if self.path == '/api/emails/generate':
             if body['domain'] != 'test.example':
                 return self.send_json({'error': 'Invalid domain'}, 400)
@@ -69,6 +81,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/api/v2/emails/batch-delete':
             protected = not body['forcePermanent']
             return self.send_json({'deletedIds': [] if protected else body['ids'], 'protectedIds': body['ids'] if protected else []})
+        self.send_json({'error': 'Not found'}, 404)
+
+    def do_PATCH(self):
+        if self.path == '/api/v2/emails/id' and self.headers.get('X-API-Key') == KEY:
+            return self.send_json(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
         self.send_json({'error': 'Not found'}, 404)
 
 
@@ -121,6 +138,17 @@ class SmokeTest(unittest.TestCase):
         self.assertIn('HTTP 400: Invalid domain', self.cli('create', '--domain', 'invalid', status=1))
         self.assertIn('HTTP 302', self.cli('otp', 'redirect', status=1))
         self.assertEqual([path for path, _, _ in self.server.calls], ['/api/v2/otp/redirect?after=0'])
+
+    def test_mailbox_management_and_eml(self):
+        self.assertEqual(self.cli('extend', 'id', '--expiry', 'permanent'), {'ids': ['id'], 'extendMs': 0})
+        self.assertEqual(self.cli('favorite', 'id'), {'favorite': True})
+        self.assertEqual(self.cli('favorite', 'id', '--remove'), {'favorite': False})
+        self.assertEqual(self.cli('trash'), {'messages': [{'id': 'message'}]})
+        self.assertEqual(self.cli('restore', 'message'), {'success': True})
+        with TemporaryDirectory() as directory:
+            out = Path(directory) / 'original message.eml'
+            self.assertEqual(self.cli('download-eml', 'id', 'message', '-o', str(out))['bytes'], len(EML))
+            self.assertEqual(out.read_bytes(), EML)
 
 
 if __name__ == '__main__':

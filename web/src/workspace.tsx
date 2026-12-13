@@ -1,12 +1,12 @@
 import { lazyPanel } from './lazy';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { addressDomain, api, errorText, mailPath, segment, type Account, type FeedMessage, type MailDetail } from './api';
+import { addressDomain, api, errorText, mailPath, segment, type Account, type FeedMessage } from './api';
 import { useHistory } from './history';
 import { useInbox } from './inbox';
-import { inGroup, matchesBox } from './box-fields';
-import { Reader } from './reader';
-import { Brand, Copy, formatTime, ThemeButton } from './ui';
-import { createShare, ShareResult } from './share-tools';
+import { inGroup, matchesBox, protectedBox } from './box-fields';
+import { PrivateReader } from './private-reader';
+import { shortcutKey } from './shortcut-key';
+import { Brand, Copy, copyText, formatTime, ThemeButton } from './ui';
 
 const Assets = lazyPanel(() => import('./assets').then(module => module.Assets));
 const Settings = lazyPanel(() => import('./settings').then(module => module.Settings));
@@ -16,7 +16,9 @@ const CreateBoxes = lazyPanel(() => import('./mailboxes').then(module => module.
 const BoxScope = lazyPanel(() => import('./box-scope').then(module => module.BoxScope));
 const Command = lazyPanel(() => import('./command').then(module => module.Command));
 
-type Overlay = 'assets' | 'command' | 'create' | 'settings' | null;
+const Trash = lazyPanel(() => import('./trash').then(module => module.Trash));
+const Shortcuts = lazyPanel(() => import('./shortcuts').then(module => module.Shortcuts));
+type Overlay = 'assets' | 'command' | 'create' | 'settings' | 'trash' | 'shortcuts' | null;
 
 export function Workspace({ account, theme, toggleTheme, expired, reloadSession }: {
   account: Account; theme: string; toggleTheme: () => void; expired: () => void; reloadSession: () => Promise<void>;
@@ -36,6 +38,8 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
   const [returnToAssets, setReturnToAssets] = useState(false);
   const [selected, setSelected] = useState(new Set<string>());
   const [notice, setNotice] = useState('');
+  const [undo, setUndo] = useState<string>();
+  const [fullscreen, setFullscreen] = useState(false);
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
   const search = useRef<HTMLInputElement>(null);
@@ -67,11 +71,46 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
   }), [displayed.feed, group, boxIndex, keyword, currentBox, unread, serverQuery]);
   const active = messages.find(message => message.id === activeId) ?? messages[0];
   const permanentCount = inbox.boxes.filter(box => box.isPermanent).length;
-  const checked = new Set([...selected].filter(id => boxIndex.has(id) && !boxIndex.get(id)?.isPermanent));
+  const checked = new Set([...selected].filter(id => boxIndex.has(id)));
+  const unreadCount = inbox.boxes.reduce((sum, box) => sum + box.unreadCount, 0);
+  const activeIndex = active ? messages.indexOf(active) : -1;
+  useEffect(() => {
+    document.title = (unreadCount ? '(' + unreadCount + ') ' : '') + 'SumiMail 墨邮';
+    return () => { document.title = 'SumiMail 墨邮'; };
+  }, [unreadCount]);
+  useEffect(() => {
+    if (!undo) return;
+    const timer = setTimeout(() => setUndo(undefined), 10_000);
+    return () => clearTimeout(timer);
+  }, [undo]);
+
+  function navigate(direction: number) {
+    const index = activeIndex + direction;
+    if (!messages[index]) return;
+    setActiveId(messages[index].id);
+    feedList.current?.children[index]?.scrollIntoView({ block: 'nearest' });
+  }
 
   const shortcutActions = useRef<(key: string) => boolean>(() => false);
   shortcutActions.current = key => {
+    if (key === 'escape') {
+      if (overlay) setOverlay(null);
+      else if (fullscreen) setFullscreen(false);
+      else if (mobileReader) setMobileReader(false);
+      else if (drawer) setDrawer(false);
+      else return false;
+      return true;
+    }
     if (!canUseMail || overlay) return false;
+    if (key === 'n') { create(); return true; }
+    if (key === '?') { setOverlay('shortcuts'); return true; }
+    if (key === 'delete' && active && !busy) { removeMessage(active); return true; }
+    if (key === 'v') {
+      const address = currentBox?.address ?? active?.email;
+      if (!address) return false;
+      void copyText(address).then(() => setNotice('已复制收件地址。'), error => setProblem(errorText(error)));
+      return true;
+    }
     if (key === '/') { search.current?.focus(); return true; }
     if (key === 'r') { void inbox.refresh(true); return true; }
     if (key === 'c') {
@@ -80,24 +119,19 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
       copy.click(); return true;
     }
     if ((key === 'j' || key === 'k') && active) {
-      const index = messages.indexOf(active) + (key === 'j' ? 1 : -1);
-      if (messages[index]) {
-        setActiveId(messages[index].id);
-        feedList.current?.children[index]?.scrollIntoView({ block: 'nearest' });
-      }
+      navigate(key === 'j' ? 1 : -1);
       return true;
     }
     return false;
   };
   useEffect(() => {
     function shortcuts(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.isComposing) return;
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'k') {
+      const focused = event.target instanceof Element && !!event.target.closest('input, textarea, select, [contenteditable]');
+      const key = shortcutKey(event, focused, !!document.querySelector('dialog:modal'));
+      if (key === 'command') {
         event.preventDefault();
         setOverlay(value => value === 'command' ? null : 'command');
-      } else if (!event.metaKey && !event.ctrlKey && !event.altKey &&
-          !document.querySelector('dialog:modal') && !(event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]')) &&
-          (!event.repeat || ['j', 'k'].includes(event.key)) && shortcutActions.current(event.key.toLowerCase())) {
+      } else if (key && shortcutActions.current(key)) {
         event.preventDefault();
       }
     }
@@ -116,7 +150,7 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
     setSelected(previous => {
       const next = new Set(previous);
       for (const id of ids) {
-        if (add && boxIndex.has(id) && !boxIndex.get(id)?.isPermanent) next.add(id);
+        if (add && boxIndex.has(id)) next.add(id);
         if (!add) next.delete(id);
       }
       return next;
@@ -130,23 +164,54 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
     catch (failure) { setProblem(errorText(failure)); }
     finally { setBusy(false); }
   }
-  async function removeMany() {
-    const ids = [...checked];
+  async function removeMany(targets = [...checked], only?: 'empty' | 'due') {
+    const ids = targets.filter(id => {
+      const box = boxIndex.get(id);
+      return box && !protectedBox(box);
+    });
     if (busy || !ids.length || !window.confirm('删除选中的 ' + ids.length + ' 个临时邮箱及其中的邮件？')) return;
     await action(async () => {
       let removed = 0;
       try {
-        for (let offset = 0; offset < ids.length; offset += 50) {
-          const result = await api<{ deletedIds: string[] }>('/v2/emails/batch-delete', 'POST', { ids: ids.slice(offset, offset + 50) });
-          removed += result.deletedIds.length;
-          inbox.removeFromView(result.deletedIds);
-          selectMany(result.deletedIds, false);
-        }
+        const { removeBoxes } = await import('./box-actions');
+        await removeBoxes(ids, only, deleted => {
+          removed += deleted.length;
+          inbox.removeFromView(deleted);
+          selectMany(deleted, false);
+        });
       } finally { await inbox.refresh(true); setNotice('已删除 ' + removed + ' 个临时邮箱。'); }
     });
   }
+  function extendMany(extendMs: number) {
+    const ids = [...checked];
+    if (busy || !ids.length) return;
+    void action(async () => {
+      try {
+        const { extendBoxes } = await import('./box-actions');
+        await extendBoxes(ids, extendMs);
+        setNotice('已更新 ' + ids.length + ' 个邮箱。');
+      } finally { await inbox.refresh(true); }
+    });
+  }
+  function removeMessage(message: FeedMessage) {
+    if (busy) return;
+    void action(async () => {
+      await api(mailPath(message.emailId, message.id), 'DELETE');
+      setActiveId(''); setFullscreen(false);
+      setUndo(message.id); setNotice('邮件已移入回收站');
+      await inbox.refresh(true);
+    });
+  }
+  function restoreMessage(id: string) {
+    void action(async () => {
+      await api('/v2/trash/' + segment(id) + '/restore', 'POST');
+      setUndo(undefined); setNotice('邮件已恢复。');
+      await inbox.refresh(true);
+    });
+  }
   function removeOne(id: string, address: string) {
-    const warning = boxIndex.get(id)?.isPermanent ? '此邮箱受永久保护。仍要删除 ' : '删除 ';
+    const box = boxIndex.get(id);
+    const warning = box && protectedBox(box) ? '此邮箱受保护。仍要删除 ' : '删除 ';
     if (busy || !window.confirm(warning + address + ' 及其中的邮件？')) return;
     void action(async () => {
       await api('/emails/' + segment(id), 'DELETE');
@@ -181,6 +246,7 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
         <button type="button" class="kbd" aria-label="打开指令面板" onClick={() => setOverlay('command')}>⌘K</button>
       </div>
       <nav aria-label="工作台操作"><button type="button" onClick={() => setOverlay('assets')}>资产表</button>
+        <button type="button" onClick={() => setOverlay('trash')}>回收站</button>
         <button type="button" onClick={() => setOverlay('settings')}>设置/密钥</button><ThemeButton theme={theme} toggle={toggleTheme}/>
         <button type="button" class="primary" onClick={() => create()}>+ 速建</button></nav>
     </header>
@@ -195,7 +261,8 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
       <span class="sync" role="status"><i/>{inbox.status}</span>
     </div>
     {info && <div class={'notice ' + (problem || history.error || inbox.error ? 'error' : '')} role={problem || history.error || inbox.error ? 'alert' : 'status'}>{info}
-      {(problem || notice) && <button type="button" aria-label="清除提示" onClick={() => { setProblem(''); setNotice(''); }}>×</button>}
+      {undo && <button type="button" disabled={busy} onClick={() => restoreMessage(undo)}>撤销</button>}
+      {(problem || notice) && <button type="button" aria-label="清除提示" onClick={() => { setProblem(''); setNotice(''); setUndo(undefined); }}>×</button>}
       {inbox.error && <button type="button" onClick={() => void inbox.refresh(true)}>重试</button>}
     </div>}
     <main class={'stage' + (drawer ? ' drawer-open' : '') + (showReader ? ' reading' : '')}>
@@ -203,6 +270,7 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
       <section class="feed" aria-label="收件瀑布">
         <header class="pane-label"><h2>{serverQuery ? '全库搜索结果' : '收件瀑布'}</h2><span>{displayed.feed ? (serverQuery || (!keyword && !group && !unread) ? displayed.feed.total : messages.length) + ' 封' : '同步中'}</span></header>
         {currentBox && <BoxScope key={currentBox.id} box={currentBox} changed={() => inbox.refresh(true)} clear={() => pickBox(currentBox.id)}
+          replaced={(id, email) => { setBoxId(id); setNotice('新邮箱 ' + email); }}
           remove={() => removeOne(currentBox.id, currentBox.address)} busy={busy}/>}
         {!drawer && keyword && matchingBoxes.length > 0 && <div class="box-results" aria-label="匹配邮箱">{matchingBoxes.map(box => <button key={box.id} type="button" onClick={() => pickBox(box.id)}>{box.address}</button>)}</div>}
         <div class="feed-scroll" ref={feedList}>
@@ -217,69 +285,24 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
           {displayed.feed?.nextCursor && <button type="button" class="more" disabled={displayed.loadingMore} onClick={() => void displayed.more()}>{displayed.loadingMore ? '加载中…' : keyword ? '加载更早邮件以继续搜索' : '加载更早邮件'}</button>}
         </div>
       </section>
-      <section class="reader" ref={reader} aria-label="邮件阅读器">
+      <section class={'reader' + (fullscreen && active ? ' reader-fullscreen' : '')} ref={reader} aria-label="邮件阅读器">
         <button type="button" class="back" onClick={() => setMobileReader(false)}>‹ 返回收件瀑布</button>
         {active ? <PrivateReader key={active.id} selection={active} update={async isRead => {
           inbox.setRead(active.id, isRead); await inbox.refresh(true);
-        }} deleted={async () => { setActiveId(''); await inbox.refresh(true); setNotice('邮件已删除。'); }} remove={() => removeOne(active.emailId, active.email)} locked={busy}/> : <p class="empty reader-empty">选择一封邮件查看正文。</p>}
+        }} deleted={() => removeMessage(active)} previous={activeIndex > 0 ? () => navigate(-1) : undefined}
+          next={activeIndex + 1 < messages.length ? () => navigate(1) : undefined} fullscreen={fullscreen}
+          toggleFullscreen={() => setFullscreen(value => !value)} remove={() => removeOne(active.emailId, active.email)} locked={busy}/> : <p class="empty reader-empty">选择一封邮件查看正文。</p>}
       </section>
     </main>
     {overlay === 'assets' && <Assets boxes={inbox.boxes} selected={checked} toggle={toggle} selectMany={selectMany} busy={busy} notice={notice} problem={problem}
-      create={() => create(10, true)} remove={() => void removeMany()} close={() => setOverlay(null)}/>}
+      create={() => create(10, true)} remove={(ids, only) => void removeMany(ids, only)} extend={extendMany} close={() => setOverlay(null)}/>}
     {overlay === 'create' && <CreateBoxes domains={group && configuredDomains.includes(group) ? [group, ...configuredDomains.filter(domain => domain !== group)] : configuredDomains}
       initial={createCount} defaultExpiry={account.defaultExpiry} quota={inbox.boxes.length + ' 个在用邮箱' + (account.user.roles.some(role => role.name === 'emperor') ? '' : ' · 配额 ' + account.maxEmails)}
       close={() => setOverlay(returnToAssets ? 'assets' : null)} created={() => inbox.refresh(true)}/>}
     {overlay === 'settings' && <Settings account={account} close={() => setOverlay(null)} configChanged={reloadSession} signOut={signOut}/>}
-    {overlay === 'command' && <Command close={() => setOverlay(null)} commands={[
-      { label: '速建邮箱', hint: '1 箱', run: () => create() },
-      { label: '批量建 10 箱', hint: '10 箱', run: () => create(10) },
-      { label: '切换深浅色', hint: theme === 'dark' ? '素宣白' : '玄曜墨', run: () => { toggleTheme(); setOverlay(null); } },
-      { label: '打开资产表', hint: '邮箱管理', run: () => setOverlay('assets') },
-      { label: '设置与安全盾', hint: '密钥 / Webhook', run: () => setOverlay('settings') },
-      { label: '退出登录', hint: account.user.username, run: signOut },
-    ]}/>}
+    {overlay === 'trash' && <Trash changed={() => inbox.refresh(true)} close={() => setOverlay(null)}/>}
+    {overlay === 'shortcuts' && <Shortcuts close={() => setOverlay(null)}/>}
+    {overlay === 'command' && <Command close={() => setOverlay(null)} create={create} theme={theme} toggleTheme={toggleTheme}
+      open={setOverlay} signOut={signOut} username={account.user.username}/>}
   </div>;
-}
-
-function PrivateReader({ selection, update, deleted, remove, locked }: {
-  selection: FeedMessage; update: (isRead: boolean) => Promise<void>; deleted: () => Promise<void>; remove: () => void; locked: boolean;
-}) {
-  const [message, setMessage] = useState<MailDetail>();
-  const [error, setError] = useState('');
-  const [pending, setPending] = useState(false);
-  const [share, setShare] = useState<Awaited<ReturnType<typeof createShare>>>();
-  const [reload, setReload] = useState(0);
-  const { emailId, id } = selection;
-  useEffect(() => {
-    const request = new AbortController();
-    void api<{ message: MailDetail }>(mailPath(emailId, id) + '?view=reader', 'GET', undefined, request.signal).then(result => setMessage(result.message)).catch(failure => {
-      if (!request.signal.aborted) setError(errorText(failure));
-    });
-    return () => request.abort();
-  }, [emailId, id, reload]);
-  async function change(run: () => Promise<void>) {
-    setPending(true); setError('');
-    try { await run(); } catch (failure) { setError(errorText(failure)); }
-    finally { setPending(false); }
-  }
-  function shareLink(inboxShare: boolean) {
-    void change(async () => setShare(await createShare(emailId, inboxShare ? undefined : id)));
-  }
-  return <>
-    <div class="reader-tools">
-      <button type="button" class="quiet" disabled={pending || !message} onClick={() => void change(async () => {
-        const path = '/v2/emails/' + segment(emailId) + '/messages/' + segment(id) + '/read';
-        const isRead = !selection.isRead;
-        await api(path, 'PATCH', { isRead }); await update(isRead);
-      })}>{selection.isRead ? '标为未读' : '标为已读'}</button>
-      <button type="button" disabled={pending || !message} onClick={() => shareLink(false)}>分享邮件</button>
-      <button type="button" disabled={pending || !message} onClick={() => shareLink(true)}>分享邮箱</button>
-      <button type="button" class="danger" disabled={locked || pending || !message} onClick={() => {
-        if (window.confirm('删除此邮件？')) void change(async () => { await api(mailPath(emailId, id), 'DELETE'); await deleted(); });
-      }}>删除此邮件</button><button type="button" class="danger" disabled={locked || pending} onClick={remove}>删除邮箱</button>
-    </div>
-    {share && <ShareResult {...share}/>}
-    {error && <div class="notice error" role="alert">{error}{!message && <button type="button" onClick={() => { setError(''); setReload(value => value + 1); }}>重试</button>}</div>}
-    {message ? <Reader message={message} summary={selection}/> : !error && <p class="empty">正在加载邮件…</p>}
-  </>;
 }

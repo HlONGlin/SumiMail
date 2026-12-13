@@ -99,7 +99,7 @@ function highConfidenceLink(raw: string, label: string, subject: string, provide
   return null;
 }
 
-export function extractOtp(mail: MailText): { otp: string | null; verifyLink: string | null } {
+export function extractOtp(mail: MailText): { otp: string | null; verifyLink: string | null; verifyLinks: string[] } {
   const sender = (mail.from ?? '').match(/@([a-z0-9.-]+)>?\s*$/i)?.[1];
   const providerName = sender ? Object.keys(PROVIDERS).find(name => PROVIDERS[name].test(sender)) : undefined;
   const provider = providerName ? PROVIDERS[providerName] : undefined;
@@ -111,15 +111,19 @@ export function extractOtp(mail: MailText): { otp: string | null; verifyLink: st
   const intent = contexts.some(pattern => subject.search(pattern) >= 0) || !!provider && LINK_INTENT.test(subject);
   const otp = findCode(subject, contexts) ?? findCode(text, contexts, intent) ?? findCode(visible, contexts, intent);
   const cleanHtml = html.replace(/<!--[\s\S]*?(?:-->|$)|<(style|script|head)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ');
+  const links = new Set<string>();
   for (const match of cleanHtml.matchAll(/<a\b[^>]{0,4096}?\shref\s*=\s*(?:"([^"]{1,2048})"|'([^']{1,2048})'|([^\s>]{1,2048}))[^>]{0,4096}>([\s\S]{0,1024}?)<\/a\s*>/gi)) {
     const link = highConfidenceLink(match[1] ?? match[2] ?? match[3], htmlText(match[4]), subject, provider);
-    if (link) return { otp, verifyLink: link };
+    if (link) links.add(link);
+    if (links.size >= 3) break;
   }
   for (const match of text.matchAll(/https:\/\/[^\s<>'"]+/gi)) {
+    if (links.size >= 3) break;
     const offset = match.index!;
     const label = text.slice(Math.max(0, offset - 96), offset).split(/\n\s*\n/).at(-1) ?? '';
     const link = highConfidenceLink(match[0], label, subject, provider);
-    if (link) return { otp, verifyLink: link };
+    if (link) links.add(link);
   }
-  return { otp, verifyLink: null };
+  const verifyLinks = [...links];
+  return { otp, verifyLink: verifyLinks[0] ?? null, verifyLinks };
 }

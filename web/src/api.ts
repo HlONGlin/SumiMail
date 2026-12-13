@@ -11,6 +11,7 @@ export type Session = Account | (SiteNotice & { authenticated: false; turnstile:
 export interface Mailbox {
   id: string; address: string; createdAt: number; expiresAt: number;
   isPermanent: boolean; unreadCount: number; latestOtp: string | null; note: string | null;
+  favorite: boolean; pinned: boolean; isEmpty: boolean; tags: string[]; groupName: string;
 }
 export interface FeedMessage {
   id: string; emailId: string; email: string; from: string | null; subject: string;
@@ -21,8 +22,8 @@ export interface MailSummary {
   received_at: number | string; sent_at: number | string;
 }
 export interface MailDetail extends MailSummary {
-  otp: string | null; verifyLink: string | null;
-  content: string; html: string | null; attachments?: { filename: string | null; mimeType: string; size: number }[];
+  otp: string | null; verifyLink: string | null; verifyLinks?: string[];
+  content: string; html: string | null; attachments?: { filename: string | null; mimeType: string; size: number; downloadable?: boolean }[];
 }
 export interface Feed { messages: FeedMessage[]; nextCursor: string | null; total: number }
 export interface SharedFeed { messages: MailSummary[]; nextCursor: string | null; total: number }

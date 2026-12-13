@@ -5,6 +5,7 @@ export interface Env {
   DB: D1Database;
   SITE_CONFIG: KVNamespace;
   ASSETS?: Fetcher;
+  MAIL_ASSETS?: R2Bucket;
   SECURITY_LOG?: AnalyticsEngineDataset;
   INBOX_HUB?: DurableObjectNamespace<InboxHub>;
   REALTIME_MODE?: 'do' | 'etag';

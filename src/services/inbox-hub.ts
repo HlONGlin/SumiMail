@@ -22,7 +22,15 @@ export class InboxHub extends DurableObject<Env> {
         if (event.receivedAt > waiter.after) waiter.resolve(true);
       }
     }
-    const packet = JSON.stringify({ type: 'message', ...event });
+    this.broadcast(JSON.stringify({ type: 'message', ...event }));
+  }
+
+  messagesChanged() {
+    this.broadcast('{"type":"messages-changed"}');
+    return Promise.resolve();
+  }
+
+  private broadcast(packet: string) {
     for (const socket of this.ctx.getWebSockets()) {
       const auth = socket.deserializeAttachment() as SocketAuth | null;
       try {

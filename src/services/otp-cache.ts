@@ -40,8 +40,15 @@ export async function publishOtp(env: Env, box: EmailRow, summary: OtpSummary, r
 
 export async function invalidateOtp(env: Env, id: string) {
   // A receive that started before this mutation may still finish its KV put. Its revision will no longer match.
-  await Promise.all([
-    env.SITE_CONFIG.put(revisionKey(id), crypto.randomUUID(), { expirationTtl: ttl * 2 }),
-    env.SITE_CONFIG.delete(boxOtp(id)),
-  ]);
+  const version = crypto.randomUUID();
+  const update = async () => {
+    try {
+      await env.SITE_CONFIG.put(revisionKey(id), version, { expirationTtl: ttl * 2 });
+    } catch {
+      // KV allows at most one write per key per second. Undo may follow a deletion immediately.
+      await new Promise(resolve => setTimeout(resolve, 1100));
+      await env.SITE_CONFIG.put(revisionKey(id), version, { expirationTtl: ttl * 2 });
+    }
+  };
+  await Promise.all([update(), env.SITE_CONFIG.delete(boxOtp(id))]);
 }

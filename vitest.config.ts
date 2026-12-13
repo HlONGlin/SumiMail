@@ -5,6 +5,7 @@ export default defineConfig({
   plugins: [cloudflareTest(async () => ({
     wrangler: { configPath: './wrangler.example.jsonc' },
     miniflare: {
+      r2Buckets: ['TEST_MAIL_ASSETS'],
       bindings: {
         TEST_MIGRATIONS: await readD1Migrations('./migrations'),
         AUTH_SECRET: 'fixture-moe-salt',

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'preact/hooks';
 import { api, errorText, segment, type Account, type ApiKey, type Webhook } from './api';
 import { setDesktopEnabled } from './desktop';
-import { desktopEnabled } from './desktop-preference';
+import { desktopEnabled, soundKey } from './desktop-preference';
+import { prepareSound } from './mail-sound';
 import { ConfigSettings, ShieldSettings, UserSettings } from './admin-settings';
 import { Copy, formatTime, fullDate, Modal } from './ui';
 
@@ -61,6 +62,7 @@ function AccountSettings({ account, changed, signOut }: { account: Account; chan
 }
 function DesktopSettings() {
   const [enabled, setEnabled] = useState(desktopEnabled);
+  const [sound, setSound] = useState(() => desktopEnabled(soundKey));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   return <section><h3>桌面通知</h3><label class="check"><input type="checkbox" checked={enabled} disabled={busy} onChange={async event => {
@@ -69,7 +71,14 @@ function DesktopSettings() {
     try { await setDesktopEnabled(value); setEnabled(value); }
     catch (failure) { input.checked = enabled; setError(errorText(failure)); }
     finally { setBusy(false); }
-  }}/>桌面浏览器来信提醒</label>{error && <p role="alert" class="error">{error}</p>}</section>;
+  }}/>桌面浏览器来信提醒</label>
+    <label class="check"><input type="checkbox" checked={sound} onChange={event => {
+      const active = event.currentTarget.checked;
+      try {
+        if (active) prepareSound();
+        localStorage.setItem(soundKey, String(active)); setSound(active);
+      } catch (failure) { event.currentTarget.checked = sound; setError(errorText(failure)); }
+    }}/>新信提示音</label>{error && <p role="alert" class="error">{error}</p>}</section>;
 }
 
 interface PushConfig { webhookSigned: boolean; telegramEnabled: boolean; telegramChatId: string; telegramTokenSet: boolean }

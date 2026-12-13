@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -60,6 +61,20 @@ class Client:
                     message = error.reason
                 retry = error.headers.get('Retry-After', '')
                 raise ApiError(error.code, message, int(retry) if retry.isascii() and retry.isdigit() else 0) from None
+
+    def download_eml(self, mailbox, message, output):
+        path = '/v2/emails/' + quote(mailbox, safe='') + '/messages/' + quote(message, safe='') + '/original'
+        request = Request(self.url + path, headers={'X-API-Key': self.key, 'Accept': 'message/rfc822'})
+        try:
+            with self.opener.open(request, timeout=30) as response:
+                data = response.read(5 * 1024 * 1024 + 1)
+        except HTTPError as error:
+            with error:
+                raise ApiError(error.code, error.reason) from None
+        if len(data) > 5 * 1024 * 1024:
+            raise ValueError('EML exceeds the download limit')
+        Path(output).write_bytes(data)
+        return {'file': output, 'bytes': len(data)}
 
     def wait(self, mailbox, after, seconds):
         expires = time.monotonic() + seconds
@@ -129,7 +144,22 @@ def parser():
     commands.add_parser('list', help='list active mailboxes')
     delete = commands.add_parser('delete', help='delete mailboxes and their mail')
     delete.add_argument('ids', nargs='+')
-    delete.add_argument('--force-permanent', action='store_true', help='also delete permanent mailboxes')
+    delete.add_argument('--force-protected', '--force-permanent', dest='force_permanent',
+                        action='store_true', help='also delete permanent and favorite mailboxes')
+    extend = commands.add_parser('extend', help='extend one to 50 mailboxes')
+    extend.add_argument('ids', nargs='+')
+    extend.add_argument('--expiry', choices=EXPIRY, default='1d')
+    favorite = commands.add_parser('favorite', help='protect a mailbox as a favorite')
+    favorite.add_argument('id')
+    favorite.add_argument('--remove', action='store_true')
+    trash = commands.add_parser('trash', help='list messages in the trash')
+    trash.add_argument('--cursor')
+    restore = commands.add_parser('restore', help='restore a message from trash')
+    restore.add_argument('id')
+    eml = commands.add_parser('download-eml', help='download a message as raw or reconstructed EML')
+    eml.add_argument('mailbox_id')
+    eml.add_argument('message_id')
+    eml.add_argument('--output', '-o', required=True)
     return cli
 
 
@@ -155,6 +185,19 @@ def execute(client, args):
         return client.request('/v2/feed?' + urlencode(query))[0]
     if args.command == 'list':
         return client.request('/v2/mailboxes')[0]
+    if args.command == 'extend':
+        if len(args.ids) > 50:
+            raise ValueError('extend accepts up to 50 mailbox IDs per request')
+        return client.request('/v2/emails/batch-extend', 'POST', {'ids': args.ids, 'extendMs': EXPIRY[args.expiry]})[0]
+    if args.command == 'favorite':
+        return client.request('/v2/emails/' + quote(args.id, safe=''), 'PATCH', {'favorite': not args.remove})[0]
+    if args.command == 'trash':
+        path = '/v2/trash' + ('?' + urlencode({'cursor': args.cursor}) if args.cursor else '')
+        return client.request(path)[0]
+    if args.command == 'restore':
+        return client.request('/v2/trash/' + quote(args.id, safe='') + '/restore', 'POST')[0]
+    if args.command == 'download-eml':
+        return client.download_eml(args.mailbox_id, args.message_id, args.output)
     if len(args.ids) > 50:
         raise ValueError('delete accepts up to 50 mailbox IDs per request')
     return client.request('/v2/emails/batch-delete', 'POST', {'ids': args.ids, 'forcePermanent': args.force_permanent})[0]

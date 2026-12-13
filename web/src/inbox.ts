@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
-import { desktopEnabled } from './desktop-preference';
+import { desktopEnabled, soundKey } from './desktop-preference';
 import { api, ApiError, conditionalGet, errorText, type Feed, type Mailbox } from './api';
 
 const feedPath = '/v2/feed?limit=100';
@@ -38,9 +38,11 @@ export function useInbox(mode: 'do' | 'etag', expired: () => void, enabled: bool
         const previous = latest.current;
         const at = Math.max(previous?.at ?? 0, mail.data.messages[0]?.receivedAt ?? 0);
         const ids = previous?.at === at ? previous.ids : new Set<string>();
-        if (previous && desktopEnabled()) {
+        const desktop = desktopEnabled(), sound = desktopEnabled(soundKey);
+        if (previous && (desktop || sound)) {
           const arrivals = mail.data.messages.filter(message => message.receivedAt >= previous.at && !previous.ids.has(message.id) && !message.isRead);
-          if (arrivals.length) void import('./desktop').then(module => module.notifyNewMail(arrivals)).catch(() => {});
+          if (arrivals.length && desktop) void import('./desktop').then(module => module.notifyNewMail(arrivals)).catch(() => {});
+          if (arrivals.length && sound) void import('./mail-sound').then(module => module.playMailSound()).catch(() => {});
         }
         for (const message of mail.data.messages) { if (message.receivedAt === at) ids.add(message.id); }
         latest.current = { at, ids };
@@ -127,6 +129,13 @@ export function useInbox(mode: 'do' | 'etag', expired: () => void, enabled: bool
       document.removeEventListener('visibilitychange', visibility);
     };
   }, [enabled, mode, refresh]);
+
+  useEffect(() => {
+    if (!enabled || !desktopEnabled(soundKey)) return;
+    const activate = () => { void import('./mail-sound').then(module => module.prepareSound()).catch(() => {}); };
+    window.addEventListener('click', activate, { once: true });
+    return () => window.removeEventListener('click', activate);
+  }, [enabled]);
 
   useEffect(() => {
     const now = Date.now();

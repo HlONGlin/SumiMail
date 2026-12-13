@@ -2,7 +2,7 @@ import { Hono } from 'hono/tiny';
 import { token } from '../crypto';
 import { fail, jsonObject } from '../http';
 import { requireAccess } from '../services/auth';
-import { MESSAGE_BODY, ownedBox, RECEIVED, serializeEmail } from '../services/mailboxes';
+import { LIVE, MESSAGE_BODY, ownedBox, RECEIVED, serializeEmail } from '../services/mailboxes';
 import type { App, Ctx, EmailRow } from '../types';
 import { isoMessage, messagePage, readerMessage, READER_COLUMNS, type MessageRow, type ReaderFields } from './v1-mail';
 
@@ -19,11 +19,11 @@ function shareRoutes(base: string, table: 'email_share' | 'message_share', colum
   const message = column === 'message_id';
   const columns = 'id, token, created_at, expires_at, ' + column + ' AS target';
   const idField = message ? 'messageId' : 'emailId';
-  async function prepare(c: Ctx) {
+  async function prepare(c: Ctx, includeTrash = false) {
     const emailId = c.req.param('emailId')!;
     await ownership(c, emailId);
     const id = c.req.param(idField)!;
-    if (message && !await c.env.DB.prepare('SELECT 1 FROM message WHERE id = ? AND emailId = ?').bind(id, emailId).first()) {
+    if (message && !await c.env.DB.prepare('SELECT 1 FROM message WHERE id = ? AND emailId = ?' + (includeTrash ? '' : ' AND ' + LIVE)).bind(id, emailId).first()) {
       fail(404, 'Message not found');
     }
     return id;
@@ -54,7 +54,7 @@ function shareRoutes(base: string, table: 'email_share' | 'message_share', colum
   const remove = async (c: Ctx) => {
     const shareId = c.req.param('shareId') ?? c.req.query('shareId');
     if (!shareId || shareId.length > 128) fail(400, 'shareId is required');
-    const id = await prepare(c);
+    const id = await prepare(c, true);
     await c.env.DB.prepare('DELETE FROM ' + table + ' WHERE ' + column + ' = ? AND id = ?').bind(id, shareId).run();
     return c.json({ success: true });
   };
@@ -80,7 +80,7 @@ publicShares.get('/message/:token', async c => {
   if (!share) fail(404, 'Share link not found or expired');
   if (share.expires_at !== null && share.expires_at <= Date.now()) fail(410, 'Share link has expired');
   const details = c.req.query('view') === 'reader';
-  const message = await c.env.DB.prepare('SELECT ' + MESSAGE_BODY + (details ? READER_COLUMNS : '') + ' FROM message WHERE id = ?')
+  const message = await c.env.DB.prepare('SELECT ' + MESSAGE_BODY + (details ? READER_COLUMNS : '') + ' FROM message WHERE id = ? AND ' + LIVE)
     .bind(share.message_id).first<MessageRow & ReaderFields>();
   if (!message) fail(404, 'Message not found');
   return c.json({ message: details ? isoMessage(readerMessage(message)) : isoMessage(message) });

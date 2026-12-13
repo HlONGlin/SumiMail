@@ -168,6 +168,17 @@ button.otp-chip:hover:not(:disabled) { background: var(--accent); color: var(--a
 .segments button[aria-pressed='true'] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-line); }
 .letter-body, .mail-frame { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); width: 100%; margin: 0; }
 .letter-body, .frame-wrap { max-width: 64ch; }
+.reader.reader-fullscreen { position: fixed; inset: 0; z-index: 4; display: block; overflow: auto; background: var(--bg); padding: 24px max(16px, calc((100vw - 900px) / 2)); }
+.due { color: var(--accent); white-space: nowrap; }
+.print-letter { display: none; }
+.trash-row { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.trash-row small { display: block; }
+.shortcut-list > div { padding: 7px 0; }
+@media print {
+  body > :not(.print-letter) { display: none !important; }
+  body > .print-letter { display: block; color: #000; background: #fff; }
+  .print-letter p { white-space: pre-wrap; overflow-wrap: anywhere; }
+}
 .load-panel { position: fixed; z-index: 5; inset: 12px 12px auto auto; padding: 9px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
 .letter-body { padding: 16px; min-height: 110px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75; }
 .letter-body.json { font: 12px/1.65 var(--mono); }

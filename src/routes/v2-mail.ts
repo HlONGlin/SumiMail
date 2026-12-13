@@ -1,18 +1,23 @@
-import { sha256Hex } from '../crypto';
+﻿import { sha256Hex } from '../crypto';
 import { cachedOtp } from '../services/otp-cache';
 import { Hono } from 'hono/tiny';
 import { boundedInteger, fail, jsonObject } from '../http';
 import { requireAccess } from '../services/auth';
-import { boxVersion, conditional, publishVersion, userVersion } from '../services/versions';
-import { createMailboxes, deleteMailboxes, FEED_COLUMNS, ownedBox, page, pageFilter, PERMANENT, RECEIVED } from '../services/mailboxes';
+import { conditional, publishVersion, userVersion } from '../services/versions';
+import { createMailboxes, FEED_COLUMNS, ownedBox, page, pageFilter, PERMANENT, RECEIVED } from '../services/mailboxes';
 import { inboxHub } from '../services/inbox-hub';
-import { EXPIRIES } from '../services/config';
 import { extractOtp } from '../services/otp';
 import { securityStats } from '../security';
+import { trash } from './trash';
+import { mailAssets } from './mail-assets';
+import { boxManagement } from './box-management';
 import type { App, Env, OtpSummary } from '../types';
 
 const v2 = new Hono<App>();
 v2.use('*', async (c, next) => { requireAccess(c, 'email'); await next(); });
+v2.route('/', trash);
+v2.route('/', mailAssets);
+v2.route('/', boxManagement);
 
 interface FeedRow {
   id: string; emailId: string; email: string; from: string | null; subject: string;
@@ -25,16 +30,21 @@ v2.get('/mailboxes', async c => {
   if (!validator) return c.body(null, 304);
   const { results } = await c.env.DB.prepare(
     `SELECT e.id, e.address, e.created_at createdAt, e.expires_at expiresAt, e.note,
+      e.favorite, e.pinned, e.tags_json tagsJson, e.group_name groupName,
+      NOT EXISTS (SELECT 1 FROM message WHERE emailId = e.id) isEmpty,
       (SELECT count(*) FROM message WHERE emailId = e.id AND ${RECEIVED} AND is_read = 0) unreadCount,
       (SELECT otp_code FROM message WHERE emailId = e.id AND ${RECEIVED} AND otp_code IS NOT NULL
         ORDER BY received_at DESC, id DESC LIMIT 1) latestOtp
       FROM email e WHERE e.userId = ? AND e.expires_at > ?
-      ORDER BY e.created_at DESC, e.id DESC LIMIT 500`,
+      ORDER BY e.pinned DESC, e.created_at DESC, e.id DESC LIMIT 500`,
   ).bind(userId, Date.now()).all<{
     id: string; address: string; createdAt: number; expiresAt: number; unreadCount: number; latestOtp: string | null; note: string | null;
+    favorite: number; pinned: number; tagsJson: string; groupName: string; isEmpty: number;
   }>();
   await validator(Math.min(...results.map(row => row.expiresAt)));
-  return c.json({ mailboxes: results.map(row => ({ ...row, isPermanent: row.expiresAt >= PERMANENT })) });
+  return c.json({ mailboxes: results.map(({ tagsJson, favorite, pinned, isEmpty, ...row }) => ({
+    ...row, favorite: !!favorite, pinned: !!pinned, isEmpty: !!isEmpty, tags: JSON.parse(tagsJson), isPermanent: row.expiresAt >= PERMANENT,
+  })) });
 });
 
 v2.get('/feed', c => feed(c));
@@ -85,25 +95,6 @@ v2.post('/feed/mark-all-read', async c => {
   return c.json({ changed: meta.changes });
 });
 
-v2.patch('/emails/:emailId', async c => {
-  const id = c.req.param('emailId');
-  const { expiryTime, note } = await jsonObject(c.req.raw);
-  if (expiryTime === undefined && note === undefined) fail(400, 'Provide an expiry or note');
-  if (expiryTime !== undefined && (typeof expiryTime !== 'number' || !EXPIRIES.includes(expiryTime))) fail(400, 'Invalid expiryTime');
-  if (note != null && (typeof note !== 'string' || note.length > 300)) fail(400, 'Invalid mailbox note');
-  const now = Date.now();
-  const userId = c.get('principal').userId;
-  const expiry = typeof expiryTime === 'number' ? expiryTime : null;
-  const row = await c.env.DB.prepare('UPDATE email SET expires_at = CASE WHEN ?1 IS NULL OR expires_at >= ?2 THEN expires_at ' +
-    'WHEN ?1 = 0 THEN ?2 ELSE min(expires_at + ?1, ?2 - 1) END, ' +
-    'note = CASE WHEN ? THEN ? ELSE note END WHERE id = ? AND userId = ? AND expires_at > ? RETURNING expires_at expiresAt, note')
-    .bind(expiry, PERMANENT, Number(note !== undefined), typeof note === 'string' ? note.trim() || null : null, id, userId, now)
-    .first<{ expiresAt: number; note: string | null }>();
-  if (!row) fail(404, 'Mailbox not found');
-  await publishVersion(c.env, [boxVersion(id), userVersion(userId)]);
-  return c.json({ ...row, isPermanent: row.expiresAt >= PERMANENT });
-});
-
 const EMPTY_OTP: OtpSummary = { otp: null, verifyLink: null, from: null, receivedAt: null };
 
 async function latestOtp(env: Env, id: string, after = 0): Promise<OtpSummary> {
@@ -116,7 +107,7 @@ async function latestOtp(env: Env, id: string, after = 0): Promise<OtpSummary> {
     .all<{ from: string | null; receivedAt: number; subject: string; content: string; html: string | null }>();
   for (const row of results) {
     const match = extractOtp({ from: row.from, subject: row.subject, text: row.content, html: row.html ?? undefined });
-    if (match.otp || match.verifyLink) return { ...match, from: row.from, receivedAt: row.receivedAt };
+    if (match.otp || match.verifyLink) return { otp: match.otp, verifyLink: match.verifyLink, from: row.from, receivedAt: row.receivedAt };
   }
   return EMPTY_OTP;
 }
@@ -145,14 +136,6 @@ v2.post('/emails/batch', async c => {
   const entries = body.emails;
   if (!Array.isArray(entries)) fail(400, 'emails must be an array');
   return c.json({ emails: await createMailboxes(c, entries) });
-});
-
-v2.post('/emails/batch-delete', async c => {
-  const body = await jsonObject(c.req.raw);
-  if (!Array.isArray(body.ids) || body.ids.length < 1 || body.ids.length > 50 ||
-      body.ids.some(id => typeof id !== 'string' || !id || id.length > 128)) fail(400, 'Provide between 1 and 50 mailbox ids');
-  if (body.forcePermanent !== undefined && typeof body.forcePermanent !== 'boolean') fail(400, 'forcePermanent must be a boolean');
-  return c.json(await deleteMailboxes(c, body.ids as string[], body.forcePermanent === true));
 });
 
 v2.patch('/emails/:emailId/messages/:messageId/read', async c => {
