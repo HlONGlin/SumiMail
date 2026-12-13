@@ -33,6 +33,7 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
   const [query, setQuery] = useState('');
   const [activeId, setActiveId] = useState('');
   const [mobileReader, setMobileReader] = useState(false);
+  const settingsPage = useRef('');
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [createCount, setCreateCount] = useState(1);
   const [returnToAssets, setReturnToAssets] = useState(false);
@@ -164,33 +165,21 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
     catch (failure) { setProblem(errorText(failure)); }
     finally { setBusy(false); }
   }
-  async function removeMany(targets = [...checked], only?: 'empty' | 'due') {
-    const ids = targets.filter(id => {
-      const box = boxIndex.get(id);
-      return box && !protectedBox(box);
-    });
-    if (busy || !ids.length || !window.confirm('删除选中的 ' + ids.length + ' 个临时邮箱及其中的邮件？')) return;
+  async function removeMany(targets: string[], only?: 'empty' | 'due') {
+    if (busy || !targets.length) return;
     await action(async () => {
-      let removed = 0;
-      try {
-        const { removeBoxes } = await import('./box-actions');
-        await removeBoxes(ids, only, deleted => {
-          removed += deleted.length;
-          inbox.removeFromView(deleted);
-          selectMany(deleted, false);
-        });
-      } finally { await inbox.refresh(true); setNotice('已删除 ' + removed + ' 个临时邮箱。'); }
+      const { removeBoxes } = await import('./box-actions');
+      await removeBoxes(targets, only, deleted => {
+        inbox.removeFromView(deleted);
+        selectMany(deleted, false);
+      }, setNotice, inbox.refresh);
     });
   }
-  function extendMany(extendMs: number) {
-    const ids = [...checked];
+  function extendMany(ids: string[], extendMs: number) {
     if (busy || !ids.length) return;
     void action(async () => {
-      try {
-        const { extendBoxes } = await import('./box-actions');
-        await extendBoxes(ids, extendMs);
-        setNotice('已更新 ' + ids.length + ' 个邮箱。');
-      } finally { await inbox.refresh(true); }
+      const { extendBoxes } = await import('./box-actions');
+      await extendBoxes(ids, extendMs, done => selectMany(done, false), setNotice, inbox.refresh);
     });
   }
   function removeMessage(message: FeedMessage) {
@@ -230,10 +219,10 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
   const info = problem || history.error || inbox.error || notice;
 
   if (!canUseMail) return <div class="workspace"><header class="simple-top"><Brand/><div class="inline">
-    <button type="button" onClick={() => setOverlay('settings')}>设置与管理中心</button><ThemeButton theme={theme} toggle={toggleTheme}/></div></header>
+    <button type="button" onClick={() => { settingsPage.current = ''; setOverlay('settings'); }}>设置与管理中心</button><ThemeButton theme={theme} toggle={toggleTheme}/></div></header>
     {account.siteNotice && <div class="site-notice">{account.siteNotice}</div>}
     <main class="empty">当前角色尚无收件权限。{account.adminContact && <p>联系管理员 · {account.adminContact}</p>}</main>
-    {overlay === 'settings' && <Settings account={account} close={() => setOverlay(null)} configChanged={reloadSession} signOut={signOut}/>}
+    {overlay === 'settings' && <Settings initial={settingsPage.current} account={account} close={() => setOverlay(null)} configChanged={reloadSession} signOut={signOut}/>}
   </div>;
 
   return <div class="workspace">
@@ -243,11 +232,11 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
       <div class="global-search" role="search"><span aria-hidden="true">⌕</span>
         <input ref={search} type="search" aria-label="搜索邮箱、发件人或验证码" maxLength={120} placeholder={'瞬搜 ' + inbox.boxes.length + ' 个邮箱、发件人或验证码…'} value={query} onInput={event => { setQuery(event.currentTarget.value); setServerQuery(''); }}/>
         {keyword && <button type="button" onClick={() => { setServerQuery(query.trim()); setBoxId(''); setGroup(''); setActiveId(''); }}>全库搜索</button>}
-        <button type="button" class="kbd" aria-label="打开指令面板" onClick={() => setOverlay('command')}>⌘K</button>
+        <button type="button" class="kbd" aria-label="打开指令面板" onClick={() => setOverlay('command')}>指令 Ctrl/⌘ K</button>
       </div>
-      <nav aria-label="工作台操作"><button type="button" onClick={() => setOverlay('assets')}>资产表</button>
+      <nav aria-label="工作台操作"><button type="button" onClick={() => setOverlay('assets')}>资产表{checked.size ? ` (${checked.size})` : ''}</button>
         <button type="button" onClick={() => setOverlay('trash')}>回收站</button>
-        <button type="button" onClick={() => setOverlay('settings')}>设置/密钥</button><ThemeButton theme={theme} toggle={toggleTheme}/>
+        <button type="button" onClick={() => { settingsPage.current = ''; setOverlay('settings'); }}>设置/密钥</button><ThemeButton theme={theme} toggle={toggleTheme}/>
         <button type="button" class="primary" onClick={() => create()}>+ 速建</button></nav>
     </header>
     {account.siteNotice && <div class="site-notice">{account.siteNotice}</div>}
@@ -266,7 +255,7 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
       {inbox.error && <button type="button" onClick={() => void inbox.refresh(true)}>重试</button>}
     </div>}
     <main class={'stage' + (drawer ? ' drawer-open' : '') + (showReader ? ' reading' : '')}>
-      {drawer && <Drawer boxes={matchingBoxes} active={currentBox?.id ?? ''} select={pickBox} selected={checked} toggle={toggle} create={() => create()} remove={() => void removeMany()}/>}
+      {drawer && <Drawer boxes={matchingBoxes} active={currentBox?.id ?? ''} select={pickBox} selected={checked} toggle={toggle} create={() => create()} remove={ids => void removeMany(ids)}/>}
       <section class="feed" aria-label="收件瀑布">
         <header class="pane-label"><h2>{serverQuery ? '全库搜索结果' : '收件瀑布'}</h2><span>{displayed.feed ? (serverQuery || (!keyword && !group && !unread) ? displayed.feed.total : messages.length) + ' 封' : '同步中'}</span></header>
         {currentBox && <BoxScope key={currentBox.id} box={currentBox} changed={() => inbox.refresh(true)} clear={() => pickBox(currentBox.id)}
@@ -300,10 +289,10 @@ export function Workspace({ account, theme, toggleTheme, expired, reloadSession 
     {overlay === 'create' && <CreateBoxes domains={group && configuredDomains.includes(group) ? [group, ...configuredDomains.filter(domain => domain !== group)] : configuredDomains}
       initial={createCount} defaultExpiry={account.defaultExpiry} quota={inbox.boxes.length + ' 个在用邮箱' + (account.user.roles.some(role => role.name === 'emperor') ? '' : ' · 配额 ' + account.maxEmails)}
       close={() => setOverlay(returnToAssets ? 'assets' : null)} created={() => inbox.refresh(true)}/>}
-    {overlay === 'settings' && <Settings account={account} close={() => setOverlay(null)} configChanged={reloadSession} signOut={signOut}/>}
+    {overlay === 'settings' && <Settings initial={settingsPage.current} account={account} close={() => setOverlay(null)} configChanged={reloadSession} signOut={signOut}/>}
     {overlay === 'trash' && <Trash changed={() => inbox.refresh(true)} close={() => setOverlay(null)}/>}
     {overlay === 'shortcuts' && <Shortcuts close={() => setOverlay(null)}/>}
     {overlay === 'command' && <Command close={() => setOverlay(null)} create={create} theme={theme} toggleTheme={toggleTheme}
-      open={setOverlay} signOut={signOut} username={account.user.username}/>}
+      open={(panel, page) => { settingsPage.current = page ?? ''; setOverlay(panel); }} signOut={signOut} user={account.user}/>}
   </div>;
 }

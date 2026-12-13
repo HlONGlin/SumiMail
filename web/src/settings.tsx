@@ -7,10 +7,10 @@ import { ConfigSettings, ShieldSettings, UserSettings } from './admin-settings';
 import { Copy, formatTime, fullDate, Modal } from './ui';
 import { FilterSettings } from './filter-settings';
 
-export function Settings({ account, close, configChanged, signOut }: {
-  account: Account; close: () => void; configChanged: () => Promise<void>; signOut: () => void;
+export function Settings({ initial, account, close, configChanged, signOut }: {
+  initial: string; account: Account; close: () => void; configChanged: () => Promise<void>; signOut: () => void;
 }) {
-  const [active, setActive] = useState('账户安全');
+  const [active, setActive] = useState(initial || '账户安全');
   const roles = account.user.roles.map(role => role.name);
   const admin = roles.includes('emperor');
   const canUseKeys = admin || roles.includes('duke');

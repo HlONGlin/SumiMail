@@ -7,16 +7,17 @@ import { Due, useBoxFilters } from './box-filters';
 export type Selection = { selected: Set<string>; toggle: (id: string) => void };
 
 export function Drawer({ boxes, active, select, selected, toggle, create, remove }: Selection & {
-  boxes: Mailbox[]; active: string; select: (id: string) => void; create: () => void; remove: () => void;
+  boxes: Mailbox[]; active: string; select: (id: string) => void; create: () => void; remove: (ids: string[]) => void;
 }) {
   const { rows, controls, now } = useBoxFilters(boxes);
+  const removable = rows.filter(box => selected.has(box.id) && !protectedBox(box)).map(box => box.id);
   const sections = [
     { title: '↑ 置顶', items: rows.filter(box => box.pinned) },
     { title: '▣ 永久保护', items: rows.filter(box => box.isPermanent && !box.pinned) },
     { title: '◷ 临时批次', items: rows.filter(box => !box.isPermanent && !box.pinned) },
   ];
   return <aside class="drawer" id="mailboxes" aria-label="邮箱库">
-    <div class="drawer-actions"><button type="button" onClick={create}>+ 建箱</button><button type="button" class="danger" disabled={!selected.size} onClick={remove}>清理 {selected.size || ''}</button></div>
+    <div class="drawer-actions"><button type="button" onClick={create}>+ 建箱</button><button type="button" class="danger" disabled={!removable.length} onClick={() => remove(removable)}>清理 {removable.length || ''}</button></div>
     <div class="drawer-actions">{controls}</div>
     <div class="drawer-scroll">
       {sections.filter(section => section.items.length).map(({ title, items }) => <section key={title}>
