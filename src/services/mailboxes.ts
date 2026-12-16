@@ -7,6 +7,8 @@ import { inboxHub } from './inbox-hub';
 import { userVersion, boxVersion, publishVersion } from './versions';
 
 export const PERMANENT = Date.UTC(9999, 0, 1);
+// Namespaced mailbox shares use expires_at for the receiving window, not link expiry.
+export const SLEEP_SHARE = "id GLOB 'sleep:*'";
 export const EMAIL_COLUMNS = 'id, address, userId, created_at, expires_at';
 export const LIVE = 'deleted_at IS NULL';
 export const RECEIVED = "type IS NOT 'sent' AND " + LIVE;

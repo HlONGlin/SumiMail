@@ -2,12 +2,13 @@ import { Hono } from 'hono/tiny';
 import { token } from '../crypto';
 import { fail, jsonObject } from '../http';
 import { requireAccess } from '../services/auth';
-import { LIVE, MESSAGE_BODY, ownedBox, RECEIVED, serializeEmail } from '../services/mailboxes';
+import { LIVE, MESSAGE_BODY, ownedBox, PERMANENT, SLEEP_SHARE, RECEIVED, serializeEmail } from '../services/mailboxes';
 import type { App, Ctx, EmailRow } from '../types';
 import { isoMessage, messagePage, readerMessage, READER_COLUMNS, type MessageRow, type ReaderFields } from './v1-mail';
 
 const privateShares = new Hono<App>();
 const publicShares = new Hono<App>();
+const WEEK = 7 * 86_400_000;
 interface Share { id: string; target: string; token: string; created_at: number; expires_at: number | null }
 
 function ownership(c: Ctx, emailId: string) {
@@ -29,9 +30,10 @@ function shareRoutes(base: string, table: 'email_share' | 'message_share', colum
     return id;
   }
   function serialize(row: Share) {
+    const sleep = !message && row.id.startsWith('sleep:');
     return {
-      id: row.id, [idField]: row.target, token: row.token,
-      createdAt: new Date(row.created_at).toISOString(), expiresAt: row.expires_at === null ? null : new Date(row.expires_at).toISOString(),
+      id: row.id, [idField]: row.target, token: row.token, ...(sleep && { awakeUntil: row.expires_at }),
+      createdAt: new Date(row.created_at).toISOString(), expiresAt: sleep || row.expires_at === null ? null : new Date(row.expires_at).toISOString(),
     };
   }
   privateShares.get(base, async c => {
@@ -41,12 +43,21 @@ function shareRoutes(base: string, table: 'email_share' | 'message_share', colum
     return c.json({ shares: results.map(serialize), total: results.length });
   });
   privateShares.post(base, async c => {
-    const { expiresIn = 0 } = await jsonObject(c.req.raw);
+    const { expiresIn = 0, sleep = false } = await jsonObject(c.req.raw);
     const now = Date.now();
     if (typeof expiresIn !== 'number' || !Number.isSafeInteger(expiresIn) || expiresIn < 0 || expiresIn > 8.64e15 - now) {
       fail(400, 'Invalid expiresIn');
     }
     const id = await prepare(c);
+    if (sleep !== false) {
+      if (sleep !== true || message || expiresIn !== 0) fail(400, 'Invalid sleep share');
+      const row = await c.env.DB.prepare(`INSERT INTO email_share(id,email_id,token,created_at,expires_at)
+        SELECT ?,id,?,?,? FROM email WHERE id = ? AND userId = ? AND expires_at >= ?
+        AND NOT EXISTS (SELECT 1 FROM email_share WHERE email_id = email.id AND ${SLEEP_SHARE}) RETURNING ` + columns)
+        .bind('sleep:' + crypto.randomUUID(), 's_' + token(24), now, now + WEEK, id, c.get('principal').userId, PERMANENT).first<Share>();
+      if (!row) fail(409, '请先转为永久邮箱，每个邮箱限一条休眠链接。');
+      return c.json(serialize(row), 201);
+    }
     const row = await c.env.DB.prepare('INSERT INTO ' + table + ' (id, ' + column + ', token, created_at, expires_at) VALUES (?, ?, ?, ?, ?) RETURNING ' + columns)
       .bind(crypto.randomUUID(), id, 's_' + token(12), now, expiresIn ? now + expiresIn : null).first<Share>();
     return c.json(serialize(row!), 201);
@@ -66,12 +77,13 @@ shareRoutes('/:emailId/share', 'email_share', 'email_id');
 shareRoutes('/:emailId/messages/:messageId/share', 'message_share', 'message_id');
 
 async function sharedEmail(c: Ctx, shareToken: string) {
-  const row = await c.env.DB.prepare('SELECT e.*, s.expires_at AS share_expiry FROM email_share s JOIN email e ON e.id = s.email_id WHERE s.token = ?')
-    .bind(shareToken).first<EmailRow & { share_expiry: number | null }>();
+  const row = await c.env.DB.prepare('SELECT e.*, s.id AS share_id, s.expires_at AS share_expiry FROM email_share s JOIN email e ON e.id = s.email_id WHERE s.token = ?')
+    .bind(shareToken).first<EmailRow & { share_id: string; share_expiry: number | null }>();
   if (!row) fail(404, 'Share link not found or expired');
-  if (row.share_expiry !== null && row.share_expiry <= Date.now()) fail(410, 'Share link has expired');
+  const awake_until = row.share_id.startsWith('sleep:') ? row.share_expiry : null;
+  if (awake_until === null && row.share_expiry !== null && row.share_expiry <= Date.now()) fail(410, 'Share link has expired');
   if (row.expires_at <= Date.now()) fail(410, 'Email has expired');
-  return row;
+  return { ...row, awake_until };
 }
 
 publicShares.get('/message/:token', async c => {
@@ -86,7 +98,21 @@ publicShares.get('/message/:token', async c => {
   return c.json({ message: details ? isoMessage(readerMessage(message)) : isoMessage(message) });
 });
 
-publicShares.get('/:token', async c => c.json({ email: serializeEmail(await sharedEmail(c, c.req.param('token')), false) }));
+publicShares.get('/:token', async c => {
+  const box = await sharedEmail(c, c.req.param('token'));
+  return c.json({ email: serializeEmail(box, false), ...(box.awake_until != null && { awakeUntil: box.awake_until }) });
+});
+publicShares.post('/:token/wake', async c => {
+  const now = Date.now();
+  const row = await c.env.DB.prepare(`UPDATE email_share SET expires_at = ?
+    WHERE token = ? AND expires_at <= ? AND ${SLEEP_SHARE}
+    AND EXISTS (SELECT 1 FROM email WHERE id = email_share.email_id AND expires_at >= ?)
+    RETURNING expires_at awakeUntil`).bind(now + WEEK, c.req.param('token'), now, PERMANENT).first();
+  if (row) return c.json(row);
+  const box = await sharedEmail(c, c.req.param('token'));
+  if (box.awake_until == null) fail(404, 'No sleep subscription');
+  return c.json({ awakeUntil: box.awake_until });
+});
 publicShares.get('/:token/messages', async c => {
   const box = await sharedEmail(c, c.req.param('token'));
   return c.json(await messagePage(c.env, box.id, c.req.query('cursor'), false, true));

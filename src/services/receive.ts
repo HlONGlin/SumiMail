@@ -1,7 +1,7 @@
 import PostalMime from 'postal-mime';
 import type { EmailRow, Env, OtpSummary } from '../types';
 import { inboxHub } from './inbox-hub';
-import { EMAIL_COLUMNS, PERMANENT } from './mailboxes';
+import { EMAIL_COLUMNS, PERMANENT, SLEEP_SHARE } from './mailboxes';
 import { extractOtp } from './otp';
 import { invalidateOtp, otpRevision, publishOtp } from './otp-cache';
 import { boxVersion, publishVersion, userVersion } from './versions';
@@ -12,6 +12,8 @@ import { TRASH_RETENTION } from './trash';
 import { activeRules, countBlocked, filterDecision, type Rule } from './filters';
 import { recordSpam } from '../security';
 
+// Check at admission and again before commit in case mail parsing crossed the deadline.
+const ACCEPTING = ' AND NOT EXISTS (SELECT 1 FROM email_share s WHERE s.email_id = email.id AND s.' + SLEEP_SHARE + ' AND s.expires_at <= ?)';
 const MAX_RAW_SIZE = 4 * 1024 * 1024;
 
 async function background(tasks: Promise<unknown>[]) {
@@ -22,8 +24,8 @@ async function background(tasks: Promise<unknown>[]) {
 export async function receive(message: ForwardableEmailMessage, env: Env, ctx: ExecutionContext) {
   if (message.rawSize > MAX_RAW_SIZE) return message.setReject('Message exceeds the supported size');
   const receivedAt = Date.now();
-  const box = await env.DB.prepare('SELECT ' + EMAIL_COLUMNS + ', favorite FROM email WHERE lower(address) = lower(?) AND expires_at > ? ORDER BY created_at, id LIMIT 1')
-    .bind(message.to, receivedAt).first<EmailRow & { favorite: number }>();
+  const box = await env.DB.prepare('SELECT ' + EMAIL_COLUMNS + ', favorite FROM email WHERE lower(address) = lower(?) AND expires_at > ?' + ACCEPTING + ' ORDER BY created_at, id LIMIT 1')
+    .bind(message.to, receivedAt, receivedAt).first<EmailRow & { favorite: number }>();
   if (!box) return message.setReject('Mailbox is unavailable');
   const rules = await activeRules(env, box.userId);
   function reject(rule: Rule) {
@@ -77,9 +79,9 @@ export async function receive(message: ForwardableEmailMessage, env: Env, ctx: E
     }
   }
   const result = await env.DB.prepare(`INSERT INTO message (id, emailId, from_address, to_address, subject, content, html, type, received_at, sent_at, otp_code, verify_link, attachments_json, has_original)
-    SELECT ?, id, ?, ?, ?, ?, ?, 'received', ?, ?, ?, ?, ?, ? FROM email WHERE id = ? AND expires_at > ?
+    SELECT ?, id, ?, ?, ?, ?, ?, 'received', ?, ?, ?, ?, ?, ? FROM email WHERE id = ? AND expires_at > ?${ACCEPTING}
     RETURNING (SELECT expires_at FROM email WHERE email.id = message.emailId) expiresAt`)
-    .bind(messageId, message.from, box.address, subject, content, html, receivedAt, receivedAt, summary.otp, summary.verifyLink, attachments.length ? JSON.stringify(attachments) : null, Number(hasOriginal), box.id, Date.now()).first<{ expiresAt: number }>().catch(async error => {
+    .bind(messageId, message.from, box.address, subject, content, html, receivedAt, receivedAt, summary.otp, summary.verifyLink, attachments.length ? JSON.stringify(attachments) : null, Number(hasOriginal), box.id, Date.now(), Date.now()).first<{ expiresAt: number }>().catch(async error => {
       await rollback().catch(() => console.error('Mail asset rollback failed'));
       throw error;
     });

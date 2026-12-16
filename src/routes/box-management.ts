@@ -1,7 +1,7 @@
 import { Hono } from 'hono/tiny';
 import { batchIds, fail, jsonObject } from '../http';
 import { EXPIRIES } from '../services/config';
-import { createMailboxes, deleteMailboxes, ownedBox, PERMANENT } from '../services/mailboxes';
+import { createMailboxes, deleteMailboxes, ownedBox, PERMANENT, SLEEP_SHARE } from '../services/mailboxes';
 import { invalidateOtp } from '../services/otp-cache';
 import { boxVersion, publishVersion, userVersion } from '../services/versions';
 import type { App, SqlValue } from '../types';
@@ -54,8 +54,10 @@ boxManagement.patch('/emails/:emailId', async c => {
   }
   if (!updates.length) fail(400, 'Provide a mailbox change');
   const owner = c.get('principal').userId;
+  const canShorten = expiresAt && Number(expiresAt) < PERMANENT
+    ? ' AND NOT EXISTS (SELECT 1 FROM email_share WHERE email_id = email.id AND ' + SLEEP_SHARE + ')' : '';
   const row = await c.env.DB.prepare('UPDATE email SET ' + updates.join(', ') +
-    ' WHERE id = ? AND userId = ? AND expires_at > ? RETURNING expires_at expiresAt, note, favorite, pinned, tags_json tagsJson, group_name groupName')
+    ' WHERE id = ? AND userId = ? AND expires_at > ?' + canShorten + ' RETURNING expires_at expiresAt, note, favorite, pinned, tags_json tagsJson, group_name groupName')
     .bind(...values, id, owner, now).first<{ expiresAt: number; note: string | null; favorite: number; pinned: number; tagsJson: string; groupName: string }>();
   if (!row) fail(404, 'Mailbox not found');
   await Promise.all([publishVersion(c.env, [boxVersion(id), userVersion(owner)]),

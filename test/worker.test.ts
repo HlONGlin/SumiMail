@@ -239,6 +239,47 @@ describe('Phase 6 mail filters and Telegram', () => {
     return { calls, fetch, last: () => calls.filter(call => call.method === 'sendMessage').at(-1)?.body };
   }
 
+  it('sleeps without losing history and only wakes for a fixed week through the designated link', async () => {
+    const path = '/api/emails/' + box + '/share';
+    const create = (sleep: boolean) => request(path, json('POST', { sleep }));
+    const week = 604800000;
+    const start = Date.now();
+    const res = await create(true);
+    expect(res.status).toBe(201);
+    const link = await res.json<{ token: string; id: string; awakeUntil: number }>();
+    expect(link.awakeUntil).toBeGreaterThanOrEqual(start + week);
+    expect(link.awakeUntil).toBeLessThanOrEqual(Date.now() + week);
+    expect((await create(true)).status).toBe(409);
+    const normal = await (await create(false)).json<{ token: string; id: string }>();
+    const url = '/api/shared/' + link.token;
+    const wake = (key = link.token) => request('/api/shared/' + key + '/wake', json('POST', {}), null);
+    const expire = () => env.DB.prepare('UPDATE email_share SET expires_at = 1 WHERE id = ?').bind(link.id).run();
+    const receive = () => email('test@example.org', 'wake test');
+    try {
+      await expire();
+      expect((await wake(normal.token)).status).toBe(404);
+      expect(await (await request(url, {}, null)).json()).toMatchObject({ awakeUntil: 1 });
+      expect((await request(url + '/messages/legacy-message', {}, null)).status).toBe(200);
+      const denied = await receive();
+      expect(denied.streamed).toBe(false);
+      expect(denied.setReject).toHaveBeenCalledOnce();
+      const before = Date.now();
+      const result = await (await wake()).json<{ awakeUntil: number }>();
+      expect(result.awakeUntil).toBeGreaterThanOrEqual(before + week);
+      expect(result.awakeUntil).toBeLessThanOrEqual(Date.now() + week);
+      expect(await (await wake()).json()).toEqual(result);
+      expect((await receive()).setReject).not.toHaveBeenCalled();
+      await expire();
+      expect((await receive()).streamed).toBe(false);
+      expect((await request(path + '/' + link.id, { method: 'DELETE' })).status).toBe(200);
+      expect((await wake()).status).toBe(404);
+      expect((await receive()).setReject).not.toHaveBeenCalled();
+    } finally {
+      for (const id of [link.id, normal.id]) await request(path + '/' + id, { method: 'DELETE' });
+      await env.DB.prepare("DELETE FROM message WHERE emailId = ? AND subject = 'wake test'").bind(box).run();
+    }
+  });
+
   it('blocks envelope rules on warm KV before MIME, R2 or mail writes, with white-list priority and global authorization', async () => {
     const global = await rule({ scope: 'global', action: 'block', matchType: 'domain', pattern: ' @Examples.ORG ' });
     const allow = await rule({ action: 'allow', matchType: 'sender', pattern: 'Friend@examples.org' });

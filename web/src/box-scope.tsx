@@ -1,14 +1,17 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { api, errorText, segment, type Mailbox } from './api';
 import { ExpiryOptions, protectedBox } from './box-fields';
-import { createShare, ShareResult } from './share-tools';
+import { createShare, listMailboxShares, revokeMailboxShare, type MailboxShare } from './share-tools';
 import { Copy } from './ui';
 
 export function BoxScope({ box, clear, remove, busy, changed, replaced }: {
   box: Mailbox; clear: () => void; remove: () => void; busy: boolean; changed: () => Promise<void>;
   replaced: (id: string, address: string) => void;
 }) {
-  const [share, setShare] = useState<Awaited<ReturnType<typeof createShare>>>();
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [shares, setShares] = useState<MailboxShare[]>([]);
+  const [shareExpiry, setShareExpiry] = useState(7 * 86_400_000);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
   const [edit, setEdit] = useState(false);
@@ -17,6 +20,14 @@ export function BoxScope({ box, clear, remove, busy, changed, replaced }: {
   const [notice, setNotice] = useState('');
   const { id, address } = box;
   const path = '/v2/emails/' + segment(id);
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setLoading(true);
+    void listMailboxShares(id).then(result => { if (active) setShares(result.shares); })
+      .catch(failure => { if (active) setError(errorText(failure)); }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [id, open]);
   async function action(run: () => Promise<void>) {
     setPending(true); setError(''); setNotice('');
     try { await run(); } catch (failure) { setError(errorText(failure)); }
@@ -24,12 +35,7 @@ export function BoxScope({ box, clear, remove, busy, changed, replaced }: {
   }
   return <>
     <div class="scope"><button type="button" class="quiet" onClick={clear} title="取消邮箱筛选">{address} ×</button>
-      <button type="button" disabled={pending} onClick={async () => {
-        setPending(true); setError('');
-        try { setShare(await createShare(id)); }
-        catch (failure) { setError(errorText(failure)); }
-        finally { setPending(false); }
-      }}>分享邮箱</button>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>订阅链接</button>
       <button type="button" disabled={pending} aria-pressed={box.favorite} onClick={() => void action(async () => {
         await api(path, 'PATCH', { favorite: !box.favorite }); await changed();
       })}>★ 收藏</button>
@@ -67,7 +73,37 @@ export function BoxScope({ box, clear, remove, busy, changed, replaced }: {
       <label>标签（逗号分隔，最多 8 个）<input name="tags" defaultValue={box.tags.join(', ')} maxLength={200}/></label>
       {!box.isPermanent && <label>延长有效期<select name="expiry" aria-label="延长有效期"><option value="">保留有效期</option><ExpiryOptions/></select></label>}
       <button type="submit" disabled={pending}>保存邮箱</button></form>}
-    {share && <ShareResult {...share}/>}
+    {open && <section class="scope-edit stack" aria-label="邮箱订阅链接">
+      <p class="box-scope-note">订阅链接为只读：持有链接的人可以查看此邮箱的邮件及后续来信。请仅发给可信的人；可随时撤销。</p>
+      <label>订阅模式<select value={shareExpiry} onChange={event => setShareExpiry(Number(event.currentTarget.value))}>
+        <option value={86_400_000}>1 天</option><option value={7 * 86_400_000}>7 天</option>
+        <option value={30 * 86_400_000}>30 天</option><option value={0}>永不过期（需手动撤销）</option>
+        <option value={-1} disabled={shares.some(s => s.awakeUntil != null)}>☾ 七日休眠 · 长期链接</option>
+      </select></label>
+      {shareExpiry === -1 && <p>整个邮箱开放收信 7 天，随后拒收新邮件。持此链接可反复唤醒，每次 7 天。撤销后恢复常规收信。
+        {!box.isPermanent && '需永久保留地址和历史邮件，创建时将转为永久邮箱。'}</p>}
+      <button type="button" disabled={pending || loading || (shareExpiry === -1 && shares.some(s => s.awakeUntil != null))}
+        onClick={() => void action(async () => {
+          const sleep = shareExpiry === -1;
+          if (sleep && !box.isPermanent) {
+            if (!window.confirm('将 ' + address + ' 转为永久邮箱并创建休眠链接？撤销后仍为永久邮箱。')) return;
+            await api(path, 'PATCH', { expiryTime: 0 });
+            await changed();
+          }
+          const result = await createShare(id, undefined, sleep ? 0 : shareExpiry, sleep);
+          setNotice(result.copied ? '订阅链接已创建并复制。' : '链接已创建，请手动复制。');
+          setShares((await listMailboxShares(id)).shares);
+        })}>创建并复制链接</button>
+      {shares.map(item => <div class="share-result" key={item.id}>
+        <a href={new URL('/shared/' + item.token, location.origin).href} target="_blank" rel="noopener noreferrer">{new URL('/shared/' + item.token, location.origin).href}</a>
+        <Copy value={new URL('/shared/' + item.token, location.origin).href} label="复制"/>
+        <span>{item.awakeUntil != null ? (item.awakeUntil <= Date.now() ? '☾ 已休眠' : '☀ 收信至 ' + new Date(item.awakeUntil).toLocaleString()) : item.expiresAt ? '到期：' + new Date(item.expiresAt).toLocaleDateString() : '永不过期'}</span>
+        <button type="button" class="danger" disabled={pending} onClick={() => void action(async () => {
+          if (item.awakeUntil != null && !window.confirm('撤销休眠链接并恢复常规收信？')) return;
+          await revokeMailboxShare(id, item.id); setShares((await listMailboxShares(id)).shares);
+        })}>撤销</button>
+      </div>)}
+    </section>}
     {error && <p class="notice error" role="alert">{error}</p>}
   </>;
   function replace(removeOld: boolean) {

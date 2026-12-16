@@ -12,18 +12,35 @@ export function Shared({ token, messageLink, theme, toggleTheme }: {
   const [message, setMessage] = useState<MailDetail>();
   const [issue, setIssue] = useState('');
   const [busy, setBusy] = useState(false);
+  const [awakeUntil, setAwakeUntil] = useState<number>();
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!awakeUntil || awakeUntil <= now) return;
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.max(0, awakeUntil - Date.now()) + 50);
+    return () => clearTimeout(timer);
+  }, [awakeUntil, now]);
+
+  async function wake() {
+    setBusy(true); setIssue('');
+    try {
+      const result = await api<{ awakeUntil: number }>(base + '/wake', 'POST', {});
+      setNow(Date.now()); setAwakeUntil(result.awakeUntil);
+    } catch (failure) { setIssue(errorText(failure)); }
+    finally { setBusy(false); }
+  }
   const base = '/shared/' + segment(token);
 
   useEffect(() => {
     const request = new AbortController();
     async function load() {
       if (!messageLink) {
-        const result = await api<{ email: { address: string } }>(base, 'GET', undefined, request.signal).catch(failure => {
+        const result = await api<{ awakeUntil?: number; email: { address: string } }>(base, 'GET', undefined, request.signal).catch(failure => {
           if (failure instanceof ApiError && failure.status === 404) return null;
           throw failure;
         });
         if (result) {
           const list = await api<SharedFeed>(base + '/messages', 'GET', undefined, request.signal);
+          setAwakeUntil(result.awakeUntil); setNow(Date.now());
           setAddress(result.email.address); setFeed(list); setId(list.messages[0]?.id ?? '');
           return;
         }
@@ -58,7 +75,14 @@ export function Shared({ token, messageLink, theme, toggleTheme }: {
   return <div class="shared-page">
     <header class="simple-top"><Brand/><ThemeButton theme={theme} toggle={toggleTheme}/></header>
     <main class="shared-main">
-      <header class="shared-head"><h1>{address || '邮件分享'}</h1><span>公开 · 只读</span></header>
+      <header class="shared-head"><h1>{address || '邮件分享'}</h1><span>私密链接 · 只读</span></header>
+      {awakeUntil != null && <div class="shared-head" aria-live="polite">
+        {awakeUntil > now ? <strong>☀ 收信中 · {new Date(awakeUntil).toLocaleString()} 休眠</strong> : <>
+          <strong>☾ 邮箱已休眠 · 历史邮件仍可查看，暂停接收新邮件</strong>
+          <button type="button" disabled={busy} onClick={() => void wake()}>唤醒邮箱，开放 7 天</button>
+        </>}
+        <button type="button" onClick={() => location.reload()}>刷新收件箱</button>
+      </div>}
       {issue && <p class="notice error" role="alert">{issue}</p>}
       <div class={'shared-stage' + (feed ? ' has-feed' : '')}>
         {feed && <section class="feed" aria-label="分享邮箱的邮件">
